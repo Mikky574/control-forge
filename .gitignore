@@ -1,0 +1,56 @@
+# Local runtime data and browser identity
+/.local/
+/CDP-Picker-Workspace/
+/CDP-Chrome-Profile/
+/captures/
+/page-bundles/
+/.logs/
+**/.handoffs/
+**/.capture-kit/
+**/.desktop-bridge/
+**/profile/
+**/profiles/
+**/browser-profile/
+**/user-data/
+
+# Development and build artifacts
+/.venv/
+/venv/
+/work/
+/_build/
+/_release/
+/build/
+/dist/
+/outputs/
+/optional-dependencies/chrome-win64/
+/optional-dependencies/.picker-chrome-*/
+__pycache__/
+*.py[cod]
+*.log
+*.exe
+*.msi
+*.zip
+*.spec
+
+# Credentials remain local
+/.env
+/.env.*
+!/.env.example
+/.ssh/
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+cookies*.json
+storageState*.json
+credentials*.json
+*.har
+.DS_Store
+Thumbs.db
+
+# ZCode indexes and local session databases
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.db-*
