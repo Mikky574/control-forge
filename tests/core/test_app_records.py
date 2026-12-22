@@ -735,6 +735,46 @@ class HiddenTkRecordTests(unittest.TestCase):
             if revived:revived.closed=True
             window.destroy()
 
+    def test_settings_probe_only_checks_browser_and_counts_http_pages(self):
+        picker=self.picker
+        picker.open_settings()
+        picker.endpoint.set('http://localhost:9333')
+        with patch.object(app,'CDPClient') as factory, patch.object(app,'launch_or_reuse') as launch, \
+                patch.object(picker,'_background',side_effect=lambda fn:fn()):
+            client=factory.return_value.__enter__.return_value
+            client.list_pages.return_value=[{'url':'chrome://settings'},{'url':'https://example.test'}]
+            picker.cdp_check_button.invoke()
+            self.assertTrue(picker.chrome_open_button.instate(['disabled']))
+            picker._drain()
+            factory.assert_called_once_with('http://127.0.0.1:9333')
+            client.connect_browser.assert_called_once_with()
+            client.call.assert_called_once_with('Browser.getVersion',timeout=3)
+            launch.assert_not_called()
+            self.assertIn('1 个普通网页',picker.browser_feedback.get())
+            self.assertFalse(picker.capture_enabled)
+            client.connect_browser.side_effect=app.CDPError('private data')
+            picker.cdp_check_button.invoke()
+            picker._drain()
+            self.assertIn('WebSocket',picker.browser_feedback.get())
+            self.assertNotIn('private data',picker.browser_feedback.get())
+            picker.endpoint.set('https://example.test')
+            picker.cdp_check_button.invoke()
+            self.assertIn('本机',picker.browser_feedback.get())
+            self.assertEqual(factory.call_count,2)
+
+    def test_settings_reuses_edited_endpoint_and_reports_visibility(self):
+        picker=self.picker
+        picker.open_settings()
+        picker.endpoint.set('http://127.0.0.1:9333')
+        picker.show_capture_orb()
+        with patch.object(app,'launch_or_reuse',return_value={'status':'reused','message':'窗口未激活'}) as launch, \
+                patch.object(picker,'_background',side_effect=lambda fn:fn()):
+            picker.chrome_open_button.invoke()
+            picker._drain()
+            self.assertEqual(launch.call_args.args[0],picker.endpoint.get())
+            self.assertIn('窗口未激活',picker.browser_feedback.get())
+            self.assertFalse(picker.capture_enabled)
+
     def test_settings_exposes_separate_profile_choice_and_freezes_it_while_connected(self):
         picker=self.picker
         original=app.tk.Toplevel

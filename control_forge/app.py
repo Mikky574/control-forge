@@ -23,9 +23,9 @@ import uuid
 
 from control_forge.browser.cdp_client import CDPClient, CDPError
 from control_forge.browser.frame_picker import FramePicker
-from control_forge.browser.cross_tab_session import BrowserTargetWatcher, CrossTabSession
+from control_forge.browser.cross_tab_session import BrowserTargetWatcher, CrossTabSession, is_ordinary_http_url
 from control_forge.workspace import Workspace, atomic_write, page_identity, page_note_for_bundle, safe_url, sanitize_text, _bundle_capture, learning_task_intent, MAX_PAGE_NOTE_BYTES
-from control_forge.browser.browser_launcher import DEFAULT_CDP_ENDPOINT, launch_or_reuse, optional_chrome_directory
+from control_forge.browser.browser_launcher import DEFAULT_CDP_ENDPOINT, launch_or_reuse, optional_chrome_directory, normalize_cdp_endpoint, BrowserLaunchError
 from control_forge.capture_list import CaptureList, _two_line_summary
 from control_forge.paths import RESOURCE_ROOT, SOURCE_ROOT, installation_dir
 from control_forge.send_feedback import SendFeedback
@@ -38,7 +38,7 @@ RESOURCE_DIR = RESOURCE_ROOT
 BROWSER_SCRIPTS = RESOURCE_DIR / 'control_forge' / 'browser'
 SCRIPT = BROWSER_SCRIPTS / 'page_picker.js'
 ICON = RESOURCE_DIR / 'assets' / 'app-icon.ico'
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 BINDING = '__cdpControlPickerSave'
 STOP_BINDING = '__cdpControlPickerStopped'
 JEV_STATE_BINDING = '__cdpControlPickerJevState'
@@ -344,9 +344,12 @@ class PickerApp:
             self._start_browser_recording()
         self._sync_capture_orb()
 
+    def _browser_action_busy(self):
+        return bool(getattr(self,'_browser_launch_active',False) or getattr(self,'_cdp_check_active',False))
+
     def _start_browser_recording(self):
         from control_forge.browser.browser_recording import BrowserRecording
-        if self.connecting or self.closing or self.sending or self.exporting or not self._reload_browser_settings():
+        if self._browser_action_busy() or self.connecting or self.closing or self.sending or self.exporting or not self._reload_browser_settings():
             return
         endpoint=self.endpoint.get().strip()
         self._browser_recording_needs_chrome=False
@@ -374,8 +377,8 @@ class PickerApp:
         self._controls()
         def start():
             try:recorder.start()
-            except (CDPError,ValueError,OSError):
-                self.events.put(('browser-recording-failed',recorder))
+            except Exception as error:
+                self.events.put(('browser-recording-failed',(recorder,type(error).__name__)))
             else:self.events.put(('browser-recording-started',recorder))
         self._background(start)
 
@@ -416,7 +419,7 @@ class PickerApp:
             if feedback['active']:
                 receipt+=f' · {feedback["elapsed"]} 秒'
         orb.set_state(
-            active=active, busy=self.connecting or self.closing or self.sending or self.exporting or self._page_stop_pending or bool(self._pending_save_count()),
+            active=active, busy=self._browser_action_busy() or self.connecting or self.closing or self.sending or self.exporting or self._page_stop_pending or bool(self._pending_save_count()),
             highlight=self._hover_highlight, mode=self.capture_mode,
             needs_browser=getattr(self,'_browser_recording_needs_chrome',False), launching=getattr(self,'_browser_launch_active',False),
             can_submit=not is_win and has_records and not feedback['blocked'],
@@ -734,7 +737,7 @@ class PickerApp:
         button_text=('提交采集会话' if self._capture_session_for_handoff() is not None else '交给 ZCode 学习') if feedback['buttonText']=='发给 ZCode' else feedback['buttonText']
         self.send_button.configure(state='disabled' if is_win or self.sending or self.exporting or self.closing or saving or editing or getattr(self,'_model_catalog_active',False) or getattr(self,'_desktop_connection_active',False) or getattr(self,'_bridge_install_active',False) or feedback['blocked'] else 'normal',text='正在保存标注…' if saving else button_text)
         self.export_button.configure(state='disabled' if is_win or self.exporting or self.sending or self.closing or saving or editing else 'normal')
-        for widgets,disabled in ((getattr(self,'_settings_connection_controls',()),connected or self.connecting),
+        for widgets,disabled in ((getattr(self,'_settings_connection_controls',()),connected or self.connecting or self._browser_action_busy()),
                                  (getattr(self,'_settings_workspace_controls',()),connected or self.connecting or self.sending or self.exporting or saving or bool(getattr(self,'editor_window',None)) or getattr(self,'_model_catalog_active',False) or getattr(self,'_desktop_connection_active',False) or getattr(self,'_bridge_install_active',False)),
                                  (getattr(self,'_settings_zcode_controls',()),self.sending or getattr(self,'_backend_probe_active',False) or getattr(self,'_bridge_install_active',False)),
                                  (getattr(self,'_settings_desktop_controls',()),self.sending or getattr(self,'_desktop_connection_active',False) or getattr(self,'_model_catalog_active',False) or getattr(self,'_bridge_install_active',False))):
@@ -797,7 +800,7 @@ class PickerApp:
                 if active is not None:
                     self.status.set('已选中 Chrome 当前页签。')
                 elif retained is not None or len(value)==1:
-                    self.status.set('已选中页签。点「采集关」开启。')
+                    self.status.set('已选中页签。点「开始采集」。')
                 else:
                     self.status.set('选择一个 Chrome 页签。' if value else '请在专用 Chrome 打开网页后刷新。')
                 if getattr(self,'_browser_notice',None):
@@ -809,6 +812,13 @@ class PickerApp:
                 self._remember_current_url(value.get('url'))
                 self.capture_status.set('已连接，正在检查采集层');self.status.set('已连接所选网页，正在开启采集…')
                 self.endpoint_entry.configure(state='disabled')
+            elif kind=='cdp-checked':
+                self._cdp_check_active=False
+                endpoint,message=value
+                if self.endpoint.get().strip()==endpoint:
+                    self._browser_message(message)
+            elif kind=='browser-launch-error':
+                self._browser_message(value)
             elif kind=='browser-started':
                 if value.get('endpoint'):self.endpoint.set(value['endpoint'])
                 self._browser_notice=value.get('message') or ('已复用 Chrome；核对账号后刷新选页。' if value.get('status')=='reused' else 'Chrome 已启动；登录网站后刷新选页。')
@@ -818,9 +828,11 @@ class PickerApp:
                 self._log('浏览器入口可用；网站登录由用户完成。')
                 if getattr(self,'_orb',None):
                     self._browser_recording_needs_chrome=False
-                    self.status.set('专用 Chrome 已就绪。点「采集关」开启。')
+                    self._browser_message(self._browser_notice)
                 else:self.refresh_pages()
             elif kind in ('browser-recording-started','browser-recording-failed','browser-recording-stopped'):
+                if kind=='browser-recording-failed':
+                    value,reason=value
                 if value is not getattr(self,'_browser_recorder',None):continue
                 self.connecting=False
                 self.capture_enabled=kind=='browser-recording-started'
@@ -829,7 +841,7 @@ class PickerApp:
                 else:
                     self._browser_recorder=None
                     self._browser_recording_needs_chrome=kind=='browser-recording-failed'
-                    self.status.set('未连接专用 Chrome。请打开后再开启采集。' if self._browser_recording_needs_chrome
+                    self.status.set(f'采集启动失败（{reason}）。请到设置检测 CDP 连接。' if self._browser_recording_needs_chrome
                                     else '本次 Chrome 采集已结束。')
                 self._send_state().select(self._handoff_revision())
             elif kind in ('browser-recording-warning','browser-recording-disconnected'):
@@ -1081,7 +1093,7 @@ class PickerApp:
     def _on_win_picker_closed(self):
         self._win_picker_window=None
         if getattr(self,'capture_mode','web')=='win':
-            self.status.set('Win 采集已关闭。点「采集关」可重新开启。')
+            self.status.set('Win 采集已关闭。点「开始采集」可重新开启。')
         self._controls()
 
     def _save_win_card(self,card,finished):
@@ -1661,6 +1673,16 @@ class PickerApp:
         chrome_profile=ttk.Entry(paths,textvariable=self.chrome_profile_path);chrome_profile.grid(row=5,column=1,sticky='ew',pady=(10,0))
         browse_profile=ttk.Button(paths,text='选择',width=5,command=self.choose_chrome_profile);browse_profile.grid(row=5,column=2,padx=(7,0),pady=(10,0))
         profile_hint=ttk.Label(paths,text=f'Chrome 资料目录留空时使用 {recommended_chrome_profile()}。手动选择的目录会保留，切换学习目录不搬移浏览器资料。此项仅用于新启动的浏览器。Chrome 路径留空时自动查找，无浏览器可运行 Prepare-Chrome.cmd。',foreground='#526780',wraplength=wrap_width,justify='left');profile_hint.grid(row=6,column=0,columnspan=3,sticky='ew',pady=(10,0))
+        actions=ttk.Frame(paths)
+        actions.grid(row=7,column=0,columnspan=3,sticky='ew',pady=(10,0))
+        self.cdp_check_button=ttk.Button(actions,text='检测 CDP 连接',command=self.check_browser)
+        self.cdp_check_button.pack(side='left')
+        self.chrome_open_button=ttk.Button(actions,text='打开或复用 Chrome',command=self.launch_browser)
+        self.chrome_open_button.pack(side='left',padx=(8,0))
+        hint='正在采集，停止采集后可修改连接。' if self.capture_enabled else '已有 CDP 网页可直接检测。保存后在悬浮球点「开始采集」。'
+        self.browser_feedback=tk.StringVar(master=w,value=hint)
+        ttk.Label(paths,textvariable=self.browser_feedback,wraplength=wrap_width,foreground='#28554b',
+                  justify='left').grid(row=8,column=0,columnspan=3,sticky='ew',pady=(6,0))
         ttk.Label(backend,text='ZCode CLI').grid(row=0,column=0,sticky='w',padx=(0,10))
         zcode=ttk.Entry(backend,textvariable=self.zcode_path,width=42);zcode.grid(row=0,column=1,sticky='ew')
         browse_zcode=ttk.Button(backend,text='选择',width=5,command=self.choose_zcode);browse_zcode.grid(row=0,column=2,padx=(7,0))
@@ -1696,7 +1718,7 @@ class PickerApp:
         secondary=ttk.Frame(body);secondary.grid(row=1,column=0,columnspan=2,sticky='w',pady=(10,0))
         ttk.Button(secondary,text='打开记录目录',style='Quiet.TButton',command=self.open_record_folder).pack(side='left')
         ttk.Button(secondary,text='查看日志',style='Quiet.TButton',command=self.open_log).pack(side='left',padx=(8,0))
-        self._settings_connection_controls=(ep,chrome,browse_chrome,chrome_profile,browse_profile)
+        self._settings_connection_controls=(ep,chrome,browse_chrome,chrome_profile,browse_profile,self.cdp_check_button,self.chrome_open_button)
         self._settings_workspace_controls=(folder,browse,recommend)
         self._settings_zcode_controls=(zcode,browse_zcode,self.backend_probe_button)
         self._settings_desktop_controls=(discovery,browse_bridge,self.install_bridge_button,self.desktop_connect_button,self.models_refresh_button,self.model_provider_combo,self.model_combo,self.desktop_workspace_button)
@@ -1784,7 +1806,7 @@ class PickerApp:
         if getattr(self,'_browser_recorder',None):return False
         if getattr(self,'client',None) and self.client.connected:return False
         if any(getattr(self,name,False) for name in ('connecting','sending','exporting','closing','busy',
-                'editor_window','_browser_launch_active','_page_refresh_active','_backend_probe_active',
+                'editor_window','_browser_launch_active','_cdp_check_active','_page_refresh_active','_backend_probe_active',
                 '_model_catalog_active','_desktop_connection_active','_bridge_install_active','_open_session_active')):return False
         if self._pending_save_count():return False
         window=getattr(self,'settings_window',None)
@@ -2386,26 +2408,61 @@ class PickerApp:
             self._log('已选择专用 Chrome 资料目录；保存后用于新启动，已有浏览器与资料保持原样。')
 
 
+    def _browser_message(self,message):
+        self.status.set(message)
+        if hasattr(self,'browser_feedback'):
+            self.browser_feedback.set(message)
+
+    def check_browser(self):
+        if self._browser_action_busy() or self.connecting or getattr(self,'_browser_recorder',None):return
+        raw=self.endpoint.get().strip()
+        try:
+            endpoint=normalize_cdp_endpoint(raw)
+        except BrowserLaunchError as error:
+            self._browser_message(str(error))
+            return
+        self._cdp_check_active=True
+        self._browser_message('正在检测 CDP 连接…')
+        self._controls()
+        def check():
+            stage='地址没有响应，请确认端口或打开 Chrome'
+            try:
+                with CDPClient(endpoint) as client:
+                    pages=client.list_pages()
+                    stage='页签列表可读，但浏览器 WebSocket 连接失败'
+                    client.connect_browser()
+                    client.call('Browser.getVersion',timeout=3)
+                    count=sum(is_ordinary_http_url(page.get('url','')) for page in pages)
+                    message=(f'CDP 可用，发现 {count} 个普通网页。保存后点「开始采集」。'
+                             if count else 'CDP 可用，尚无普通网页。请在这个 Chrome 中打开 HTTP(S) 网页。')
+            except Exception:
+                message=f'{endpoint} 检测失败。{stage}。'
+            self.events.put(('cdp-checked',(raw,message)))
+        self._background(check)
+
     def launch_browser(self):
         if not self._reload_browser_settings():return
-        if getattr(self,'_browser_launch_active',False):return
+        if self._browser_action_busy():return
         endpoint = self.endpoint.get().strip()
         chrome = self.chrome_path.get().strip() or None
         try:
             saved=clean_settings({'schemaVersion':1,'chromeProfileDir':self.chrome_profile_path.get()})
             profile=PickerSettings.choose_chrome_profile(saved.get('chromeProfileDir'))
         except SettingsError as error:
-            self.status.set(str(error));return
+            self._browser_message(str(error));return
         index=self.page_combo.current()
         selected=self.current_target if self.client and self.client.connected else self.pages[index] if 0<=index<len(self.pages) else None
         target_id=selected.get('id') if selected else None
         self.launch_button.configure(state='disabled')
         self._browser_launch_active=True
-        self.status.set('正在准备专用 Chrome…')
+        self._browser_message('正在查找现有 Chrome，未运行时将启动专用浏览器…')
+        if getattr(self,'settings_window',None):self._controls()
         def launch():
             try:
                 result = launch_or_reuse(endpoint, profile, chrome,target_id=target_id)
                 self.events.put(('browser-started', result))
+            except BrowserLaunchError as error:
+                self.events.put(('browser-launch-error',str(error)))
             finally:
                 self.events.put(('browser-launch-finished', None))
         self._background(launch)

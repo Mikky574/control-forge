@@ -490,7 +490,7 @@ class AppDiagnosticsTests(unittest.TestCase):
                 self.assertNotIn("control_forge.zcode.zcode_handoff", sys.modules)
                 self.assertNotIn("desktop_handoff", sys.modules)
             report = json.loads(output.read_text(encoding="utf-8"))
-            self.assertEqual(report['version'], '1.1.0')
+            self.assertEqual(report['version'], '1.1.1')
             self.assertEqual(report["handoffBackend"], "zcode-native-extension-host")
             self.assertFalse(report["zcodeRunnerImported"])
             self.assertNotIn("desktopBridgePath", report)
@@ -614,7 +614,7 @@ class AppDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code,expected_exit)
                 self.assertEqual(calls,[{'commandPath':'fixture-cli','cwd':workspace}])
                 report=json.loads(output.read_text(encoding='utf-8'))
-                self.assertEqual(report['pickerVersion'],'1.1.0')
+                self.assertEqual(report['pickerVersion'],'1.1.1')
                 self.assertIs(report['ok'],ok)
                 self.assertFalse(workspace.exists())
 

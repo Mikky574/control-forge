@@ -83,7 +83,7 @@ class CaptureOrb:
         self._web_target = ttk.Frame(body)
         self._web_target.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(scale(6), 0))
         ttk.Label(self._web_target, text="Chrome 跨页采集", foreground="#526780").grid(row=0,column=0,sticky="w")
-        self._launch = ttk.Button(self._web_target, text="打开专用 Chrome", style="Small.TButton", command=launch_browser)
+        self._launch = ttk.Button(self._web_target, text="打开或复用 Chrome", style="Small.TButton", command=launch_browser)
         self._launch.grid(row=2, column=0, columnspan=2, sticky="w", pady=(scale(4),0))
         self._launch.grid_remove()
         self._win_target = ttk.Label(body, text="所有应用 · 悬停拾取", foreground="#526780")
@@ -181,16 +181,16 @@ class CaptureOrb:
         if mode == 'web':
             self._win_target.grid_remove()
             self._web_target.grid()
-            if needs_browser and not active:
+            if not active:
                 self._launch.grid()
-                self._launch.configure(text="正在打开 Chrome…" if launching else "打开专用 Chrome",
-                                       state="disabled" if launching else "normal")
+                self._launch.configure(text="正在打开 Chrome…" if launching else "打开或复用 Chrome",
+                                       state="disabled" if launching or busy else "normal")
             else:
                 self._launch.grid_remove()
         else:
             self._web_target.grid_remove()
             self._win_target.grid()
-        self._capture.configure(text='✓ 采集开' if active else '采集关')
+        self._capture.configure(text='停止采集' if active else '开始采集')
         self._capture.state(['selected' if active else '!selected', 'disabled' if busy else '!disabled'])
         self._highlight.configure(text='✓ 高亮开' if highlight else '高亮关')
         self._highlight.state(['selected' if highlight else '!selected'])
