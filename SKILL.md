@@ -19,13 +19,13 @@ description: CDP 控件采集器项目总入口技能。按当前任务自动路
 
 ---
 
-## 目录速查与组件直链（v1.0.0）
+## 目录速查与组件直链（v1.1.0）
 
-- 含便携 Chromium 的完整 Windows x64 整包：https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-full-windows-x64.zip
-- 不含浏览器的完整 Windows x64 便携包：https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-windows-x64.zip
-- 独立采集器 EXE：https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0.exe
+- 含便携 Chromium 的完整 Windows x64 整包：https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0-full-windows-x64.zip
+- 不含浏览器的完整 Windows x64 便携包：https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0-windows-x64.zip
+- 独立采集器 EXE：https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0.exe
 
-- `ControlForge-v1.0.0.exe`：Windows 桌面采集器主程序。
+- `ControlForge-v1.1.0.exe`：Windows 桌面采集器主程序。
 - `Prepare-Chrome.cmd`：缺少浏览器时通过 EXE 从 Google 官方获取 Chrome for Testing。
 - `ZCode-Bridge/`：ZCode 桌面扩展；首次按部署说明重载并完成原生授权。
 - `skills/`：全部子技能与原生 CDP 脚本。

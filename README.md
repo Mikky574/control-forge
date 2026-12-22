@@ -2,7 +2,7 @@
 
 在自己已登录的 Chrome 里标注控件用途，交给 ZCode 在选中的页签做原生 CDP 探索。Alt＋右键手动标注，左键照常操作网页并自动记录 JEV 匹配草稿。Alt＋滚轮或 Alt＋↑/↓ 可切换手动标注的内外层。
 
-**当前正式版本为 v1.0.0。** 提供含便携 Chromium 的 Windows 整包与不含浏览器的 Windows 便携包，两者均包含 EXE、源码与技能。[更新说明](docs/releases/v1.0.0.md)
+**当前正式版本为 v1.1.0。** 提供含便携 Chromium 的 Windows 整包与不含浏览器的 Windows 便携包，两者均包含 EXE、源码与技能。[更新说明](docs/releases/v1.1.0.md)
 
 ## 仓库结构
 
@@ -17,9 +17,9 @@
 
 ## Windows x64 下载与初始化
 
-- [含浏览器整包](https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-full-windows-x64.zip)：解压后直接打开 `ControlForge-v1.0.0.exe`。随包的便携 Chromium 可在系统未安装 Chrome 时使用。
-- [不含浏览器便携包](https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-windows-x64.zip)：软件、完整源码、技能与连接桥齐全。有系统 Chrome 时即可使用；缺少浏览器可运行 `Prepare-Chrome.cmd` 从 Google 官方下载 Chrome for Testing。
-- [单独 EXE](https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0.exe)：已有环境时可单独更新程序。
+- [含浏览器整包](https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0-full-windows-x64.zip)：解压后直接打开 `ControlForge-v1.1.0.exe`。随包的便携 Chromium 可在系统未安装 Chrome 时使用。
+- [不含浏览器便携包](https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0-windows-x64.zip)：软件、完整源码、技能与连接桥齐全。有系统 Chrome 时即可使用；缺少浏览器可运行 `Prepare-Chrome.cmd` 从 Google 官方下载 Chrome for Testing。
+- [单独 EXE](https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0.exe)：已有环境时可单独更新程序。
 
 解压后可打开 `Deployment-Guide.html`，也可让 Agent 阅读同目录的 `SKILL.md` 帮助初始化。
 
@@ -31,7 +31,6 @@
 4. 设置“ZCode 桌面与模型”中点“刷新模型”，选择服务商/本会话模型，或保留“跟随后端当前模型”；最后“保存并完成”。只保存路径与选择，不保存Key/token、不改全局模型。
 5. 点悬浮球打开侧边面板。在 CDP 模式点「采集关」开启专用 Chrome 的会话采集。可直接在 Chrome 浏览、切页签或开新页，左键交互由 JEV 记录，Alt＋右键可补充标注。开着采集时可独立关高亮。Win 模式悬停拾取桌面控件。停止后可切换采集模式。「展开标注」查看和编辑记录，提交 ZCode 时把同一次会话的时间线一起交接。
 6. 点「提交 ZCode」冻结本次网页采集会话，把点击、页面变化和关联控件卡一起交给 ZCode。它按时间线梳理、复测获准的只读操作，再输出技能与验证记录。历史单页资料仍可单页交接。
-6. 在“本页控件”点“＋”添加或编辑本页用途、条件和注意事项，也可进入网页采集。“−”可移除选中的控件或在确认后清空本页控件，清空时保留页面说明。每行“编辑”看详情，“⋯”可删除或排序。需要声明先后时，勾选“按此顺序操作”。
 
 缺少浏览器或 CDP 时，见 [Chrome 与 CDP 部署说明](skills/cdp-picker-deploy/references/chrome-cdp.md)。已有可用端点直接复用，没端点可点「启动 Chrome」为专用窗口建立端点。9222 被其他程序占用时，可改用并保存 9223 等空闲本机端口。
 
@@ -82,7 +81,7 @@ python app.py --cli browser tabs
 {"id":1,"method":"browser.tabs","params":{}}
 ```
 
-无控制台的 Windows EXE 可以用 `ControlForge-v1.0.0.exe --picker-request request.json --output result.json` 执行同样的一次请求。回执含 `id` 和 `ok`，成功时返回 `result`，失败时返回 `error`。`browser.start` 在已有 CDP 的端口上会复用实例；切换到不同浏览器或资料目录时给它设置另一个空闲端口。具体窗口状态以回执为准。
+无控制台的 Windows EXE 可以用 `ControlForge-v1.1.0.exe --picker-request request.json --output result.json` 执行同样的一次请求。回执含 `id` 和 `ok`，成功时返回 `result`，失败时返回 `error`。`browser.start` 在已有 CDP 的端口上会复用实例；切换到不同浏览器或资料目录时给它设置另一个空闲端口。具体窗口状态以回执为准。
 
 ## 从采集验证到独立服务
 
