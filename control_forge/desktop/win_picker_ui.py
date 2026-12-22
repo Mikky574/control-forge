@@ -211,6 +211,7 @@ class WinCaptureWindow:
         self._preview: dict | None = None
         self._hovered: dict | None = None
         self._hover_enabled = tk.BooleanVar(value=True)
+        self._show_hover_highlight = True
         self._bg_only = tk.BooleanVar(value=False)
         self._filter_text = tk.StringVar(value="")
         self._live_var = tk.StringVar(value="将鼠标移到其他应用的控件上，按 Alt＋右键标注。")
@@ -251,7 +252,7 @@ class WinCaptureWindow:
 
         top = ttk.Frame(body)
         top.grid(row=0, column=0, sticky="ew")
-        ttk.Checkbutton(top, text="悬停绿框", variable=self._hover_enabled, command=self._toggle_hover).pack(side="left")
+        ttk.Checkbutton(top, text="跟随鼠标拾取", variable=self._hover_enabled, command=self._toggle_hover).pack(side="left")
         ttk.Button(top, text="扫描窗口控件树", command=self.scan_controls).pack(side="left", padx=(10, 0))
         ttk.Checkbutton(top, text="仅看支持后台 Pattern", variable=self._bg_only, command=self._apply_filter).pack(side="left", padx=(10, 0))
         ttk.Label(top, text="筛选").pack(side="left", padx=(12, 4))
@@ -303,8 +304,13 @@ class WinCaptureWindow:
             self._paused.set()
         self.overlay.hide()
 
+    def set_hover_highlight(self, enabled):
+        self._show_hover_highlight = enabled
+        if not enabled:
+            self.overlay.hide()
+
     def _can_pick(self):
-        return not (self._stop.is_set() or self._paused.is_set() or self._pick_inflight.is_set())
+        return not (self._stop.is_set() or self._pick_inflight.is_set())
 
     def _request_pick(self, hit):
         if not self._can_pick():
@@ -328,7 +334,7 @@ class WinCaptureWindow:
                         current = hit_at(hit.x, hit.y)
                         item = element_at_hit(uia, hit) if current == hit else None
                         self._events.put(("picked", (target_for_hit(hit), item) if item else None))
-                    point = cursor_position() if self._can_pick() else None
+                    point = cursor_position() if self._can_pick() and not self._paused.is_set() else None
                     now = time.monotonic()
                     if point is None:
                         self._preview = last_point = last_root = None
@@ -343,7 +349,7 @@ class WinCaptureWindow:
                         self._preview = None
                         last_root = root
                     candidate = element_at_hit(uia, cursor, preview=True) if cursor else None
-                    live_point = cursor_position() if self._can_pick() else None
+                    live_point = cursor_position() if self._can_pick() and not self._paused.is_set() else None
                     rect = candidate["rect"] if candidate else None
                     if (live_point and rect and rect["left"] <= live_point[0] < rect["right"]
                             and rect["top"] <= live_point[1] < rect["bottom"]):
@@ -401,7 +407,7 @@ class WinCaptureWindow:
 
     def _on_tree_select(self):
         item = self._selected_item()
-        if item and not self._hover_enabled.get():
+        if item and self._show_hover_highlight and not self._hover_enabled.get():
             self.overlay.show_rect(item.get("rect"))
 
     def annotate_selected(self):
@@ -592,7 +598,7 @@ class WinCaptureWindow:
                 return
         if not self._paused.is_set():
             preview = self._preview if self._can_pick() else None
-            if preview:
+            if preview and self._show_hover_highlight:
                 self.overlay.show_rect(preview["rect"])
                 if self.target and preview != self._hovered:
                     self._live_var.set(

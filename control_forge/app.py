@@ -22,12 +22,14 @@ from urllib.parse import urlsplit
 import uuid
 
 from control_forge.browser.cdp_client import CDPClient, CDPError
+from control_forge.browser.frame_picker import FramePicker
 from control_forge.browser.cross_tab_session import BrowserTargetWatcher, CrossTabSession
 from control_forge.workspace import Workspace, atomic_write, page_identity, page_note_for_bundle, safe_url, sanitize_text, _bundle_capture, learning_task_intent, MAX_PAGE_NOTE_BYTES
 from control_forge.browser.browser_launcher import DEFAULT_CDP_ENDPOINT, launch_or_reuse, optional_chrome_directory
 from control_forge.capture_list import CaptureList, _two_line_summary
 from control_forge.paths import RESOURCE_ROOT, SOURCE_ROOT, installation_dir
 from control_forge.send_feedback import SendFeedback
+from control_forge.session_learning import export_session_bundle, portable_session, session_events
 from control_forge.picker_settings import (PickerSettings, SettingsError, clean_settings,
                              recommended_chrome_profile, recommended_workspace, validate_model)
 
@@ -70,6 +72,17 @@ def identity(url):
     parsed = urlsplit(url)
     return parsed.scheme, parsed.netloc, parsed.path
 
+
+def _read_jev_rules(picker):
+    try:
+        store=getattr(picker,'_settings_store',None)
+        path=store.path.with_name('jev-rules.json') if store is not None else None
+        if path and path.is_file() and path.stat().st_size<=65536:
+            rules=json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(rules,dict):return rules
+    except (OSError,ValueError,TypeError):
+        pass
+    return None
 
 
 class PickerApp:
@@ -145,9 +158,13 @@ class PickerApp:
         self._send_timer_job=None
         self._send_progress_running=False
         self._cross_tab_session=None
+        self._recording_endpoint=None
+        self._last_capture_session=None
         self._target_watcher=None
         self._cross_tab_following=False
         self.capture_mode='web'
+        self._hover_highlight=False
+        self._mode_highlight={'web':False,'win':True}
         self._win_picker_window=None
         self._win_recent_target=None
         self._pending_cross_tab_follow=None
@@ -219,6 +236,7 @@ class PickerApp:
         for widget in (header,self.heading_label):
             widget.bind('<ButtonPress-1>',self._drag_start);widget.bind('<B1-Motion>',self._drag_move)
         self.settings_button=ttk.Button(header,text='设置',width=4,style='Quiet.TButton',command=self.open_settings);self.settings_button.pack(side='right')
+        self.orb_button=ttk.Button(header,text='收起',width=4,style='Quiet.TButton',command=r.withdraw)
         self.mode_button=ttk.Button(header,text='Win模式',width=6,style='Quiet.TButton',command=self.toggle_capture_mode);self.mode_button.pack(side='right',padx=(0,self._dip(2)))
         self.page_combo=ttk.Combobox(body,state='readonly',textvariable=self.page_choice,width=1);self.page_combo.grid(row=2,column=0,sticky='ew',pady=(self._dip(6),0))
         self.page_combo.bind('<<ComboboxSelected>>',lambda _event:self._update_saved_status())
@@ -269,6 +287,174 @@ class PickerApp:
 
     def _dip(self,value):
         return max(1,round(value*self._ui_scale))
+
+    def show_capture_orb(self):
+        from control_forge.desktop.capture_orb import CaptureOrb
+        self.root.withdraw()
+        self._orb = CaptureOrb(
+            self.root, self._dip, toggle_capture=self._toggle_orb_capture,
+            toggle_highlight=self._toggle_orb_highlight, select_mode=self._select_orb_mode,
+            launch_browser=self._launch_orb_browser, open_settings=self.open_settings,
+            edit_annotation=self.edit_selected_record, submit=self._submit_orb_session,
+            open_session=self.view_zcode_session, quit_app=self.on_close,
+        )
+        self.status.set('开启后自动记录 Chrome 中的操作。')
+        self._sync_capture_orb()
+
+    def _launch_orb_browser(self):
+        self.launch_browser()
+        self._sync_capture_orb()
+
+    def _submit_orb_session(self):
+        self.send_page_to_zcode()
+        self._sync_capture_orb()
+
+    def _select_orb_mode(self, mode):
+        if mode == self.capture_mode:
+            return
+        if self.capture_enabled or self._win_picker_window:
+            self.status.set('停止采集后可以切换模式。')
+            self._sync_capture_orb()
+            return
+        if (self.connecting or self.sending or self.exporting or self.closing or self._pending_save_count()
+                or getattr(self,'_browser_launch_active',False)):
+            self.status.set('请等待当前操作完成后再切换模式。')
+            self._sync_capture_orb()
+            return
+        if getattr(self,'_page_stop_pending',False) or self.client and self.client.connected:
+            self._orb_mode_next=mode
+            if not getattr(self,'_page_stop_pending',False):
+                self.disconnect()
+            return
+        self.toggle_capture_mode()
+        if self.capture_mode == 'web':
+            self.status.set('开启后自动记录 Chrome 中的操作。')
+            self._sync_capture_orb()
+
+    def _toggle_orb_capture(self):
+        if self.capture_mode == 'win':
+            if self._win_picker_window:
+                self.disconnect()
+            else:
+                self.page_combo.current(0)
+                self.connect_and_capture()
+        elif getattr(self,'_browser_recorder',None):
+            self._stop_browser_recording()
+        else:
+            self._start_browser_recording()
+        self._sync_capture_orb()
+
+    def _start_browser_recording(self):
+        from control_forge.browser.browser_recording import BrowserRecording
+        if self.connecting or self.closing or self.sending or self.exporting or not self._reload_browser_settings():
+            return
+        endpoint=self.endpoint.get().strip()
+        self._browser_recording_needs_chrome=False
+        options={
+            '__CDP_PICKER_AUTO_ENABLE__':True,
+            '__CDP_PICKER_AUTO_JEV__':True,
+            '__CDP_PICKER_JEV_CLICKS_ONLY__':True,
+            '__CDP_PICKER_RECORD_INPUT_INTENT__':True,
+            '__CDP_PICKER_HIDE_BANNER__':True,
+            '__CDP_PICKER_HOVER_HIGHLIGHT__':self._hover_highlight,
+            '__CDP_PICKER_BLOCK_SENSITIVE__':self.block_sensitive_capture.get(),
+            '__CDP_PICKER_JEV_RULES__':_read_jev_rules(self),
+        }
+        recorder=BrowserRecording(
+            endpoint,SCRIPT.read_text(encoding='utf-8'),options,
+            save=lambda payload,context,client,target,session,frame:self._save_binding(
+                payload,context,frame=frame,source=(client,target,session)),
+            changed=lambda:self.events.put(('browser-recording-event',recorder)),
+            error=lambda message,disconnected=False:self.events.put(
+                ('browser-recording-disconnected' if disconnected else 'browser-recording-warning',(recorder,message))),
+        )
+        self._browser_recorder=recorder
+        self.connecting=True
+        self.status.set('正在连接专用 Chrome…')
+        self._controls()
+        def start():
+            try:recorder.start()
+            except (CDPError,ValueError,OSError):
+                self.events.put(('browser-recording-failed',recorder))
+            else:self.events.put(('browser-recording-started',recorder))
+        self._background(start)
+
+    def _finish_browser_recording(self,recorder):
+        snapshot=recorder.finish()
+        if snapshot is not None:
+            snapshot=portable_session(snapshot,recorder.endpoint)
+            self._archive_capture_session(snapshot,recorder.endpoint)
+        self.events.put(('browser-recording-stopped',recorder))
+        return snapshot
+
+    def _stop_browser_recording(self):
+        recorder=getattr(self,'_browser_recorder',None)
+        if recorder is None or self.connecting:
+            return
+        self.connecting=True
+        self.status.set('正在保存本次 Chrome 采集…')
+        self._controls()
+        self._background(lambda:self._finish_browser_recording(recorder))
+
+    def _sync_capture_orb(self):
+        orb = getattr(self, '_orb', None)
+        if orb is None:
+            return
+        is_win = self.capture_mode == 'win'
+        active = bool(self._win_picker_window) if is_win else self.capture_enabled
+        recording=self._capture_session_for_handoff() if not is_win else None
+        recorded=session_events(recording) if recording is not None else ()
+        has_records=bool(recorded) if recording is not None else bool(self._page_records)
+        items=([self.records[row['captureId']] for row in recorded if row['captureId'] in self.records]
+               if recording is not None else self._page_records)
+        names=tuple((item['captureId'],self._safe_text((item.get('annotation') or {}).get('name') or '未命名标注',70))
+                    for item in items)
+        feedback=self._send_state().view()
+        receipt=''
+        if not is_win and feedback['phase']!='idle':
+            receipt=feedback['title']
+            if feedback['active']:
+                receipt+=f' · {feedback["elapsed"]} 秒'
+        orb.set_state(
+            active=active, busy=self.connecting or self.closing or self.sending or self.exporting or self._page_stop_pending or bool(self._pending_save_count()),
+            highlight=self._hover_highlight, mode=self.capture_mode,
+            needs_browser=getattr(self,'_browser_recording_needs_chrome',False), launching=getattr(self,'_browser_launch_active',False),
+            can_submit=not is_win and has_records and not feedback['blocked'],
+            can_open_session=not is_win and not self._open_session_active and SendFeedback._native_accepted(feedback['result']),
+            status=self._safe_text(self.status.get(),90), receipt=receipt, annotations=names,
+        )
+
+    def _toggle_orb_highlight(self, enabled):
+        self._hover_highlight = enabled
+        self._mode_highlight[self.capture_mode] = enabled
+        if self._win_picker_window:
+            self._win_picker_window.set_hover_highlight(enabled)
+        recorder=getattr(self,'_browser_recorder',None)
+        if recorder is not None:
+            threading.Thread(target=recorder.set_preview,args=(enabled,),daemon=True).start()
+        elif self.capture_enabled and self.client and self.client.connected:
+            self._push_web_highlight(self.client, self.connection_generation)
+        active = bool(self._win_picker_window) or self.capture_enabled
+        if enabled:
+            self.status.set('高亮已开启 · 悬停查看控件边框。' if active else '高亮已开启 · 开始采集后显示边框。')
+        else:
+            self.status.set('高亮已关闭 · Alt＋右键仍可标注。' if active else '高亮已关闭。')
+        self._sync_capture_orb()
+
+    def _push_web_highlight(self, client, generation):
+        def apply():
+            with self._capture_mode_lock:
+                if client is not self.client or generation != self.connection_generation:
+                    return
+                flag = 'true' if self._hover_highlight else 'false'
+                expression = f'window.__cdpControlPicker?.setHoverHighlight({flag})'
+                try:
+                    client.call('Runtime.evaluate', {'expression':expression, 'returnByValue':True}, timeout=2)
+                    if frames := getattr(client,'frame_picker',None):
+                        frames.evaluate(expression)
+                except CDPError:
+                    pass
+        threading.Thread(target=apply, daemon=True).start()
 
     def _fit_window(self,window,body,min_width,min_height,wraps=()):
         # Fonts and native DPI metrics may settle after the first geometry pass.
@@ -394,6 +580,42 @@ class PickerApp:
         if page_note:identity['pageNote']=page_note
         return hashlib.sha256(json.dumps(identity,sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
 
+    def _capture_session_for_handoff(self):
+        recorder=getattr(self,'_browser_recorder',None)
+        if recorder is not None:
+            live=recorder.snapshot()
+            return portable_session(live,recorder.endpoint) if live is not None else None
+        live = getattr(self, '_cross_tab_session', None)
+        if live is not None:
+            return portable_session(live.snapshot(), getattr(self,'_recording_endpoint',None))
+        value = getattr(self, 'workspace_value', '').strip()
+        if not value or not hasattr(self, 'endpoint'):
+            return None
+        root = Path(value).expanduser().resolve()
+        if getattr(self, '_last_capture_session', None) is None:
+            archive = (root / '.handoffs' / 'cross-tab-latest.json').resolve()
+            if archive.is_relative_to(root) and archive.is_file():
+                try:
+                    saved = json.loads(archive.read_text(encoding='utf-8'))
+                    self._last_capture_session = (root, saved.get('endpoint'), saved)
+                except (OSError, ValueError, AttributeError):
+                    pass
+        cached = getattr(self, '_last_capture_session', None)
+        return cached[2] if cached and cached[:2] == (root, self.endpoint.get().strip()) else None
+
+    def _handoff_revision(self):
+        session = self._capture_session_for_handoff()
+        if session is None:
+            return self._page_revision()
+        events = session_events(session)
+        if not events:
+            return None
+        cached = getattr(self,'records',{})
+        annotations = [(event['captureId'], (cached.get(event['captureId']) or {}).get('annotation')) for event in events]
+        scope = (getattr(self,'workspace_value',''), self.endpoint.get(),
+                 getattr(self,'_model_selection',None), session['sessionId'], session['events'], annotations)
+        return hashlib.sha256(json.dumps(scope,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
     def _current_handoff_target(self):
         if getattr(self,'client',None) and self.client.connected and getattr(self,'current_target',None):
             return self.current_target
@@ -454,7 +676,9 @@ class PickerApp:
 
     def _tick_send_feedback(self):
         self._send_timer_job=None
-        if not self.closed:self._render_send_feedback()
+        if not self.closed:
+            self._render_send_feedback()
+            self._sync_capture_orb()
 
     def open_send_receipt(self):
         view=self._send_state().view();result=view['result']
@@ -489,7 +713,7 @@ class PickerApp:
     def _controls(self):
         is_win=getattr(self,'capture_mode','web')=='win'
         win_active=bool(getattr(self,'_win_picker_window',None))
-        connected=bool(self.client and self.client.connected)
+        connected=bool(self.client and self.client.connected) or bool(getattr(self,'_browser_recorder',None))
         saving=bool(self._pending_save_count())
         editing=bool(getattr(self,'editor_window',None))
         feedback=self._send_state().view()
@@ -501,13 +725,13 @@ class PickerApp:
             self.page_combo.configure(state='disabled' if win_active or editing or self.sending or self.exporting or saving else 'readonly')
             if hasattr(self,'launch_button'):self.launch_button.configure(state='disabled')
         else:
-            capture_text='正在停止采集…' if stopping else '采集中 · 请在网页右键' if self.capture_enabled else '连接并开启采集'
+            capture_text='正在停止采集…' if stopping else '采集中 · Alt＋右键标注' if self.capture_enabled else '连接并开启采集'
             self.connect_button.configure(state='disabled' if self.connecting or self.closing or self.capture_enabled or saving or stopping else 'normal',text=capture_text)
             self.disconnect_button.configure(state='normal' if connected and not self.connecting and not self.closing and not saving else 'disabled')
             self.page_combo.configure(state='disabled' if connected or self.connecting or editing or self.sending or self.exporting or saving or stopping else 'readonly')
             if hasattr(self,'launch_button') and not getattr(self,'_browser_launch_active',False):
                 self.launch_button.configure(state='normal')
-        button_text='交给 ZCode 学习' if feedback['buttonText']=='发给 ZCode' else feedback['buttonText']
+        button_text=('提交采集会话' if self._capture_session_for_handoff() is not None else '交给 ZCode 学习') if feedback['buttonText']=='发给 ZCode' else feedback['buttonText']
         self.send_button.configure(state='disabled' if is_win or self.sending or self.exporting or self.closing or saving or editing or getattr(self,'_model_catalog_active',False) or getattr(self,'_desktop_connection_active',False) or getattr(self,'_bridge_install_active',False) or feedback['blocked'] else 'normal',text='正在保存标注…' if saving else button_text)
         self.export_button.configure(state='disabled' if is_win or self.exporting or self.sending or self.closing or saving or editing else 'normal')
         for widgets,disabled in ((getattr(self,'_settings_connection_controls',()),connected or self.connecting),
@@ -521,6 +745,7 @@ class PickerApp:
         if hasattr(self,'record_list'):self._record_selection_changed()
         self._render_send_feedback()
         self._queue_fit()
+        self._sync_capture_orb()
 
     def _has_blocking_send(self):
         runs=getattr(self,'_send_runs',None) or {}
@@ -540,6 +765,7 @@ class PickerApp:
             if kind=='error':
                 self._log('未完成：'+value);self.status.set(self._safe_text(value,130).replace('\n',' '))
             elif kind in ('pages','pages-result'):
+                if getattr(self,'capture_mode','web')!='web':continue
                 active_id=None
                 if kind=='pages-result':
                     if value.get('endpoint')!=self.endpoint.get().strip():continue
@@ -568,7 +794,12 @@ class PickerApp:
                     if refreshed and refreshed.get('url')!=connected_target.get('url'):
                         self._on_main_page_navigation(refreshed['url'])
                 self._update_saved_status()
-                self.status.set('已选中浏览器中的当前页签。' if active is not None else '已保留所选网页。' if retained is not None else '点击“开启采集”，然后在网页右键标注。' if len(value)==1 else f'找到 {len(value)} 个网页，请选页后开启采集。' if value else '请在 Chrome 打开网站后刷新。')
+                if active is not None:
+                    self.status.set('已选中 Chrome 当前页签。')
+                elif retained is not None or len(value)==1:
+                    self.status.set('已选中页签。点「采集关」开启。')
+                else:
+                    self.status.set('选择一个 Chrome 页签。' if value else '请在专用 Chrome 打开网页后刷新。')
                 if getattr(self,'_browser_notice',None):
                     self.status.set(self._browser_notice);self._browser_notice=None
                 self._log(f'刷新发现 {len(value)} 个普通网页；没有自动连接。')
@@ -584,7 +815,32 @@ class PickerApp:
                 if value.get('status')=='reused':
                     self._browser_notice+=' 已复用当前端点；实际资料目录与登录账号尚未核对。'
                 self.status.set(self._browser_notice)
-                self._log('浏览器入口可用；网站登录由用户完成。');self.refresh_pages()
+                self._log('浏览器入口可用；网站登录由用户完成。')
+                if getattr(self,'_orb',None):
+                    self._browser_recording_needs_chrome=False
+                    self.status.set('专用 Chrome 已就绪。点「采集关」开启。')
+                else:self.refresh_pages()
+            elif kind in ('browser-recording-started','browser-recording-failed','browser-recording-stopped'):
+                if value is not getattr(self,'_browser_recorder',None):continue
+                self.connecting=False
+                self.capture_enabled=kind=='browser-recording-started'
+                if self.capture_enabled:
+                    self.status.set('跨页采集中。左键自动匹配，Alt＋右键标注。')
+                else:
+                    self._browser_recorder=None
+                    self._browser_recording_needs_chrome=kind=='browser-recording-failed'
+                    self.status.set('未连接专用 Chrome。请打开后再开启采集。' if self._browser_recording_needs_chrome
+                                    else '本次 Chrome 采集已结束。')
+                self._send_state().select(self._handoff_revision())
+            elif kind in ('browser-recording-warning','browser-recording-disconnected'):
+                recorder,message=value
+                if recorder is not getattr(self,'_browser_recorder',None):continue
+                self._log(message)
+                self.status.set(message)
+                if kind=='browser-recording-disconnected':self._stop_browser_recording()
+            elif kind=='browser-recording-event':
+                if value is not getattr(self,'_browser_recorder',None):continue
+                self._send_state().select(self._handoff_revision())
             elif kind=='browser-launch-finished':
                 self._browser_launch_active=False;self.launch_button.configure(state='normal')
             elif kind=='pages-refresh-finished':
@@ -607,7 +863,7 @@ class PickerApp:
                     self._remember_current_url(url)
                 self.capture_status.set('采集已开启' if enabled else '采集已关闭')
                 if not getattr(self,'_page_stop_pending',False):
-                    self.status.set('采集已开启 · 切到所选网页，右键填写用途。' if enabled else '采集已关闭，普通右键已恢复。')
+                    self.status.set('左键自动匹配 · Alt＋右键标注。' if enabled else '采集已关闭。')
                 self._log(self.capture_status.get()+'；未切换浏览器标签页。')
             elif kind=='page-stop-finished':
                 client,generation=value
@@ -780,7 +1036,7 @@ class PickerApp:
                 self.page_combo.current(retained)
                 self._update_saved_status()
                 if not self._win_picker_window:
-                    self.status.set('点「开启桌面采集」，悬停在其他应用的控件上，按 Alt＋右键标注。')
+                    self.status.set('悬停拾取 · Alt＋右键标注。')
                 self._log(f'Windows 模式刷新发现 {len(value)} 个可见窗口。')
             elif kind=='connect-finished':
                 self.connecting=False;self.refresh_button.configure(state='normal')
@@ -800,6 +1056,7 @@ class PickerApp:
             if self.client and self.client.connected:
                 self.status.set('请先点「关闭」停止当前网页采集，再切换到 Windows 模式。');return
             self.capture_mode='win'
+            self._hover_highlight=getattr(self,'_mode_highlight',{}).get('win',True)
             self.heading_label.configure(text='⋮⋮  Win 控件采集')
             self.mode_button.configure(text='网页模式')
             self.pages=[{'id':'all-windows'}]
@@ -814,6 +1071,7 @@ class PickerApp:
                 self._win_picker_window.close()
                 self._win_picker_window=None
             self.capture_mode='web'
+            self._hover_highlight=getattr(self,'_mode_highlight',{}).get('web',False)
             self.heading_label.configure(text='⋮⋮  网页控件采集')
             self.mode_button.configure(text='Win模式')
             self.pages=[];self.page_combo.configure(values=());self.page_choice.set('先刷新，再选择目标网页')
@@ -823,7 +1081,7 @@ class PickerApp:
     def _on_win_picker_closed(self):
         self._win_picker_window=None
         if getattr(self,'capture_mode','web')=='win':
-            self.status.set('已关闭 Windows UIA 采集窗口。')
+            self.status.set('Win 采集已关闭。点「采集关」可重新开启。')
         self._controls()
 
     def _save_win_card(self,card,finished):
@@ -878,16 +1136,22 @@ class PickerApp:
                     get_block_sensitive=self.block_sensitive_capture.get,
                     on_status=self.status.set,
                 )
+                self._win_picker_window.set_hover_highlight(self._hover_highlight)
             except (OSError,tk.TclError) as error:
                 self.status.set('无法开启桌面采集。'+self._safe_text(error,130))
                 return
-            self.status.set('悬停在其他应用的控件上，按 Alt＋右键标注。')
+            self.status.set('Win 采集中 · 悬停预览，Alt＋右键标注。' if self._hover_highlight
+                            else 'Win 采集中 · 高亮关闭，Alt＋右键标注。')
             self._controls()
             return
         if self.connecting or self.capture_enabled or getattr(self,'_page_stop_pending',False):return
         if self.client and self.client.connected:
             expected=(self.client,self.connection_generation)
-            self.connect_button.configure(state='disabled');self._background(lambda:self._set_mode(True,expected=expected))
+            endpoint,target=self.endpoint.get().strip(),self.current_target
+            def resume():
+                self._start_cross_tab_watcher(endpoint,target)
+                self._set_mode(True,expected=expected)
+            self.connect_button.configure(state='disabled');self._background(resume)
         else:self.connect_page()
 
     def reload_records(self):
@@ -970,7 +1234,7 @@ class PickerApp:
             self.record_list.set_empty_text(empty_text)
         self.record_list.set_records(records,selected_id=selected)
         self.record_list.set_ordered(ordered)
-        self._send_state().select(self._page_revision())
+        self._send_state().select(self._handoff_revision())
         self._record_selection_changed()
         self._controls()
 
@@ -1113,12 +1377,13 @@ class PickerApp:
         self.status.set('已保存修改；下次发送将使用更新后的控件信息。')
         return record
 
-    def edit_selected_record(self):
+    def edit_selected_record(self, capture_id=None):
         if not self._can_edit_records():return
-        record=self._selected_record()
+        record=self.records.get(capture_id) if capture_id else self._selected_record()
         if not record:return
         capture_id=record['captureId'];annotation=record.get('annotation') or {}
-        w=tk.Toplevel(self.root);self.editor_window=w;w.title('编辑控件');w.resizable(False,False);w.transient(self.root);w.attributes('-topmost',True)
+        w=tk.Toplevel(self.root);self.editor_window=w;w.title('编辑控件');w.resizable(False,False);w.attributes('-topmost',True)
+        if self.root.winfo_ismapped():w.transient(self.root)
         body=ttk.Frame(w,padding=12);body.pack(fill='both',expand=True);body.columnconfigure(0,weight=1)
         name=tk.StringVar(value=annotation.get('name',''))
         ttk.Label(body,text='名称').grid(row=0,column=0,sticky='w')
@@ -1184,7 +1449,7 @@ class PickerApp:
         try:
             page=self._selected_page();ids=[item['captureId'] for item in self._page_records]
             self._workspace().set_page_sequence(page,ids,ordered=self.sequence_ordered.get())
-            self._send_state().select(self._page_revision())
+            self._send_state().select(self._handoff_revision())
             self._record_selection_changed()
             self.status.set('已注明操作顺序；这表示你的流程说明，尚未执行验证。' if self.sequence_ordered.get() else '已取消操作顺序声明，列表仅供整理。')
             self._controls()
@@ -1217,21 +1482,27 @@ class PickerApp:
             self.status.set('请先保存或取消当前编辑，再发送。');self.editor_window.lift();return
         if self._pending_save_count():
             self.status.set(SAVE_WAIT_MESSAGE);self._controls();return
+        event_recorder=getattr(self,'_browser_recorder',None)
+        recording=self._capture_session_for_handoff() if send else None
+        if event_recorder is not None and not recording:
+            self.status.set('请先在 Chrome 中点击控件，再提交本次会话。');return
+        if recording is not None and not session_events(recording):
+            self.status.set('请先在本次会话标注控件或操作网页，再提交 ZCode。');return
         index=self.page_combo.current()
         client=self.client if self.client and self.client.connected else None
         target=self.current_target if client else self.pages[index] if 0<=index<len(self.pages) else None
-        if not target:
+        if not target and recording is None:
             self.status.set('请先选中要合并控件的页面。');return
-        page_url=target.get('url','')
+        page_url=(target or {}).get('url','')
         cdp_endpoint=self.endpoint.get().strip()
-        selected_target_id=target.get('id')
+        selected_target_id=(target or {}).get('id')
         runtime_command=cdp_runtime_command()
         try:
-            expected_snapshot=self._handoff_snapshot(self._page_records) if send else None
-            expected_note=page_note_for_bundle(getattr(self,'_page_note','')) if send else ''
+            expected_snapshot=self._handoff_snapshot(self._page_records) if send and recording is None else None
+            expected_note=page_note_for_bundle(getattr(self,'_page_note','')) if send and recording is None else ''
         except (ValueError,TypeError,KeyError) as error:
             self.status.set('标注资料无效，请重新核对：'+self._safe_text(error,120));return
-        run_revision=self._page_revision() if send else None
+        run_revision=self._handoff_revision() if send else None
         if send and not self._send_state().begin(run_revision):
             self._render_send_feedback();self._controls();return
         run_id=uuid.uuid4().hex if send else None
@@ -1243,27 +1514,44 @@ class PickerApp:
         bridge_discovery=self._bridge_discovery() or None
         generation=self.connection_generation
         self.exporting=True;self.sending=self._has_blocking_send() if send else self.sending;self._controls()
-        self.status.set('正在合并本页已标注的控件…')
+        self.status.set('正在整理本次采集会话…' if recording is not None else '正在合并本页已标注的控件…')
         def export():
             attempted=False
             try:
                 workspace=self._workspace()
-                if client:
-                    current_url=self._saved_page_barrier(client,generation)
+                if recording is not None:
+                    live=getattr(self,'_cross_tab_session',None)
+                    if event_recorder is not None:
+                        recording_to_send=self._finish_browser_recording(event_recorder)
+                        if not recording_to_send or recording_to_send['events']!=recording['events']:
+                            raise RuntimeError('已保存刚发生的事件。请核对最新标注后再提交。')
+                    elif live is not None:
+                        if live.session_id != recording['sessionId'] or not client:
+                            raise RuntimeError('采集会话正在切换，请稍后重试提交。')
+                        self._set_mode(False, expected=(client,generation))
+                        self._saved_page_barrier(client,generation)
+                        if self._pending_save_count():
+                            raise RuntimeError(SAVE_WAIT_MESSAGE)
+                        recording_to_send=portable_session(live.snapshot(),cdp_endpoint)
+                        if recording_to_send['events'] != recording['events']:
+                            raise RuntimeError('会话刚有新操作或跳转，已暂停采集。请核对后再提交。')
+                        self._stop_cross_tab_watcher()
+                    else:
+                        recording_to_send=recording
+                    bundle=export_session_bundle(workspace,recording_to_send,cdp_endpoint)
                 else:
-                    current_url=self._discovered_handoff_url(cdp_endpoint,selected_target_id)
-                if page_identity(current_url)!=page_identity(page_url):
-                    raise RuntimeError('原页签已切换到其他页面，请刷新选页并核对标注后再交接。')
-                if current_url!=page_url:
-                    self.events.put(('page-handoff-url',(generation,cdp_endpoint,selected_target_id,current_url,run_id)))
-                # The barrier defines this explicit task's capture boundary.
-                # Do not hold the callback lock during file IO on this worker.
-                if self._pending_save_count():raise RuntimeError(SAVE_WAIT_MESSAGE)
-                bundle=workspace.export_page_bundle(current_url,intent='learn-and-verify',
-                    connection={'endpoint':cdp_endpoint,'targetId':selected_target_id},runtime_command=runtime_command)
+                    current_url=(self._saved_page_barrier(client,generation) if client else
+                                 self._discovered_handoff_url(cdp_endpoint,selected_target_id))
+                    if page_identity(current_url)!=page_identity(page_url):
+                        raise RuntimeError('原页签已切换到其他页面，请刷新选页并核对标注后再交接。')
+                    if current_url!=page_url:
+                        self.events.put(('page-handoff-url',(generation,cdp_endpoint,selected_target_id,current_url,run_id)))
+                    if self._pending_save_count():raise RuntimeError(SAVE_WAIT_MESSAGE)
+                    bundle=workspace.export_page_bundle(current_url,intent='learn-and-verify',
+                        connection={'endpoint':cdp_endpoint,'targetId':selected_target_id},runtime_command=runtime_command)
                 if send:
                     payload=json.loads(Path(bundle['bundlePath']).read_text(encoding='utf-8'))
-                    if ([item.get('capture') for item in payload.get('captures',[])]!=expected_snapshot
+                    if recording is None and ([item.get('capture') for item in payload.get('captures',[])]!=expected_snapshot
                             or bool((payload.get('sequence') or {}).get('ordered'))!=expected_ordered
                             or payload.get('pageNote','')!=expected_note):
                         raise RuntimeError('标注刚有变化，请先核对最新控件列表和页面说明，再点击发送。')
@@ -1318,7 +1606,9 @@ class PickerApp:
         user32=ctypes.windll.user32
         monitor_from_window=user32.MonitorFromWindow
         monitor_from_window.restype=wintypes.HMONITOR
-        monitor=monitor_from_window(wintypes.HWND(self.root.winfo_id()),2)
+        orbital=getattr(self,'_orb',None)
+        anchor=orbital.window if orbital else self.root
+        monitor=monitor_from_window(wintypes.HWND(anchor.winfo_id()),2)
         info=MonitorInfo(size=ctypes.sizeof(MonitorInfo))
         if not monitor or not user32.GetMonitorInfoW(wintypes.HMONITOR(monitor),ctypes.byref(info)):
             return fallback
@@ -1330,9 +1620,11 @@ class PickerApp:
         gap=self._dip(10)
         position=getattr(self,'_settings_position',None)
         if position is None:
-            x=self.root.winfo_x()+self.root.winfo_width()+gap
-            y=self.root.winfo_y()
-            if x+width+gap>right:x=self.root.winfo_x()-width-gap
+            orb=getattr(self,'_orb',None)
+            anchor=(orb.panel if orb.panel.state()=='normal' else orb.window) if orb else self.root
+            x=anchor.winfo_x()+anchor.winfo_width()+gap
+            y=anchor.winfo_y()
+            if x+width+gap>right:x=anchor.winfo_x()-width-gap
         else:
             x,y=position
         x=max(left,min(x,right-width-gap))
@@ -1342,7 +1634,8 @@ class PickerApp:
     def open_settings(self):
         if self.settings_window and self.settings_window.winfo_exists():self.settings_window.lift();return
         self._reload_browser_settings(prefer_disk=True)
-        w=tk.Toplevel(self.root);w.withdraw();self.settings_window=w;w.title('连接与交接设置');w.resizable(False,False);w.transient(self.root);w.attributes('-topmost',True)
+        w=tk.Toplevel(self.root);w.withdraw();self.settings_window=w;w.title('连接与交接设置');w.resizable(False,False);w.attributes('-topmost',True)
+        if self.root.winfo_ismapped():w.transient(self.root)
         work_area=self._settings_work_area()
         preferred_width=min(self._dip(570),work_area[2]-work_area[0]-self._dip(20))
         # Keep wrapped status text from feeding back into the requested notebook width.
@@ -1414,12 +1707,13 @@ class PickerApp:
         def remember_position(event):
             if event.widget is w and w.winfo_ismapped():self._settings_position=(w.winfo_x(),w.winfo_y())
         w.bind('<Configure>',remember_position,add='+')
-        if self.root.winfo_ismapped():w.deiconify()
+        if getattr(self,'_orb',None) or self.root.winfo_ismapped():w.deiconify()
 
     def _workspace_selection_busy(self):
         return (self.sending or self.exporting or self.closing or self.connecting
                 or getattr(self,'editor_window',None) or getattr(self,'_page_stop_pending',False)
-                or bool(self._pending_save_count()) or bool(self.client and self.client.connected))
+                or bool(self._pending_save_count()) or bool(getattr(self,'_browser_recorder',None))
+                or bool(self.client and self.client.connected))
 
     def _persist_settings(self,create_workspace=False,allow_repair=False,*,apply_workspace=False):
         if not hasattr(self,'_settings_store'):return True
@@ -1487,6 +1781,7 @@ class PickerApp:
                 'cdpEndpoint':self.endpoint.get()}
 
     def _browser_settings_idle(self,allow_dialog=False):
+        if getattr(self,'_browser_recorder',None):return False
         if getattr(self,'client',None) and self.client.connected:return False
         if any(getattr(self,name,False) for name in ('connecting','sending','exporting','closing','busy',
                 'editor_window','_browser_launch_active','_page_refresh_active','_backend_probe_active',
@@ -1832,6 +2127,10 @@ class PickerApp:
         self._page_stop_ready=None
         self._update_saved_status()
         self.capture_status.set('采集未开启');self.status.set('已关闭采集；Chrome 与标签页保持原样。');self.endpoint_entry.configure(state='normal');self._controls()
+        requested=getattr(self,'_orb_mode_next',None)
+        self._orb_mode_next=None
+        if requested and requested != self.capture_mode:
+            self.root.after_idle(lambda:self._select_orb_mode(requested))
 
     def on_close(self):
         if self.editor_window:self.status.set('请先保存或取消当前控件修改，再退出。');self.editor_window.lift();return
@@ -1850,6 +2149,8 @@ class PickerApp:
         self.status.set('正在退出采集器；ZCode 原对话任务继续运行，Chrome 保留。' if native_detached else '正在停止采集并退出；Chrome 将保留。')
         self._controls()
         def close():
+            if recorder := getattr(self,'_browser_recorder',None):
+                self._finish_browser_recording(recorder)
             self._stop_cross_tab_watcher()
             self._disconnect_now()
             self.events.put(('exit-ready',None))
@@ -1955,8 +2256,13 @@ class PickerApp:
                 self._finish_pending_save(token)
                 return
             self.status.set(SAVE_WAIT_MESSAGE)
+            frame=event.get('_pickerFrame')
             def save():
-                try:self._save_binding(payload,params.get('executionContextId'))
+                try:
+                    if frame is None:
+                        self._save_binding(payload,params.get('executionContextId'))
+                    else:
+                        self._save_binding(payload,frame.context_id,frame=frame)
                 finally:self._finish_pending_save(token)
             self._background(save)
         elif method == 'CDP.disconnected' and not params.get('intentional'):
@@ -1984,11 +2290,20 @@ class PickerApp:
 
     def _on_main_page_navigation(self,url):
         if not self.current_target or not isinstance(url,str) or not url:return
+        session=getattr(self,'_cross_tab_session',None)
+        if session:
+            session.record_navigation(self.current_target['id'],url)
         self._remember_current_url(url)
-        if self.capture_enabled and self.current_identity and identity(url)!=self.current_identity:
-            self._log('页面身份已变化，暂停采集；核对新页面后可重新开启。')
+        current=identity(url)
+        if (self.capture_enabled and self.current_identity and current != self.current_identity
+                and (current[0] not in {'http','https'} or current[:2] != self.current_identity[:2])):
+            self._log('已跨站点，暂停采集；核对新页面后可重新开启。')
             client,generation=self.client,self.connection_generation
             self._background(lambda: self._set_mode(False,expected=(client,generation)))
+        elif self.capture_enabled:
+            self.current_identity=current
+            if getattr(self, '_orb', None) and self.client:
+                self._push_web_highlight(self.client, self.connection_generation)
 
     def _stop_capture_from_banner(self,payload):
         ticket=getattr(self,'_capture_stop_ticket',None)
@@ -2130,13 +2445,21 @@ class PickerApp:
         self._background(connect)
 
     def _connect_capture_client(self, endpoint, target, generation):
-        client=CDPClient(endpoint,lambda event:self._event(event,generation))
+        client=CDPClient(endpoint)
+        frames=FramePicker(client)
+        def forward(event):
+            forwarded=frames.forward(event)
+            if forwarded is not None:
+                self._event(forwarded,generation)
+        client.on_event=forward
+        client.frame_picker=frames
         try:
             client.connect(target)
             client.call('Runtime.enable')
             client.call('Page.enable')
             frame=client.call('Page.getFrameTree').get('frameTree',{}).get('frame',{})
             target['_mainFrameId']=frame.get('id')
+            client.capture_root_id=frame.get('id')
             if frame.get('url'):target['url']=frame['url']
             for binding in (BINDING,STOP_BINDING,JEV_STATE_BINDING):
                 client.call('Runtime.addBinding',{'name':binding})
@@ -2148,8 +2471,9 @@ class PickerApp:
     def _start_cross_tab_watcher(self, endpoint, target):
         if getattr(self, '_cross_tab_session', None) is not None or not isinstance(target, dict) or not target.get('id'):
             return
-        session = CrossTabSession(target['id'], target.get('url', ''), target.get('title', ''))
+        session = CrossTabSession(target['id'], target.get('url', ''), target.get('title', ''), jev_capture=True)
         self._cross_tab_session = session
+        self._recording_endpoint = endpoint
         try:
             watcher=BrowserTargetWatcher(endpoint,lambda event:self.events.put(('cross-tab-target',(session,event))))
             watcher.start()
@@ -2166,16 +2490,27 @@ class PickerApp:
         if watcher is not None:
             watcher.close()
         if persist and session is not None:
-            snap = session.snapshot()
-            interesting = any(e.get('type') in ('tab-transition', 'capture-recorded') for e in snap.get('events', []))
-            ws_val = getattr(self, 'workspace_value', '').strip()
-            if interesting and ws_val:
-                try:
-                    out = Path(ws_val).expanduser().resolve() / '.handoffs' / 'cross-tab-latest.json'
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    atomic_write(out, json.dumps(snap, ensure_ascii=False, indent=2) + '\n')
-                except OSError:
-                    pass
+            endpoint = getattr(self,'_recording_endpoint',None)
+            self._archive_capture_session(portable_session(session.snapshot(),endpoint),endpoint)
+
+    def _archive_capture_session(self,snapshot,endpoint):
+        has_activity=any(row['type'] in ('tab-transition','capture-recorded') for row in snapshot['events'])
+        directory=getattr(self,'workspace_value','').strip()
+        if not has_activity or not directory:
+            return
+        try:
+            root=Path(directory).expanduser().resolve()
+            self._last_capture_session=(root,endpoint,snapshot)
+            latest=(root/'.handoffs'/'cross-tab-latest.json').resolve()
+            own=(root/'.handoffs'/'capture-sessions'/(snapshot['sessionId']+'.json')).resolve()
+            if not latest.is_relative_to(root) or not own.is_relative_to(root):
+                raise OSError('会话路径超出资料目录。')
+            own.parent.mkdir(parents=True, exist_ok=True)
+            archive=json.dumps(snapshot,ensure_ascii=False,indent=2)+'\n'
+            atomic_write(own,archive)
+            atomic_write(latest,archive)
+        except OSError:
+            pass
 
     def _resume_cross_tab_follow(self):
         action=getattr(self,'_pending_cross_tab_follow',None)
@@ -2255,6 +2590,8 @@ class PickerApp:
             self._capture_stop_ticket=None
             if client:
                 try:
+                    if frames := getattr(client,'frame_picker',None):
+                        frames.stop(DISABLE_PICKER)
                     if self.init_script_id:
                         client.call('Page.removeScriptToEvaluateOnNewDocument', {'identifier': self.init_script_id}, timeout=2)
                     client.call('Runtime.evaluate', {'expression': DISABLE_PICKER, 'returnByValue': True}, timeout=2)
@@ -2288,7 +2625,7 @@ class PickerApp:
         self._background(disconnect)
 
 
-    def _set_mode(self, enabled, *, expected=None, preserve_jev=False, attachment=None):
+    def _set_mode(self, enabled, *, expected=None, preserve_jev=True, attachment=None):
         with self._capture_mode_lock:
             current=(self.client,self.connection_generation)
             if expected is not None and expected!=current:return
@@ -2298,16 +2635,23 @@ class PickerApp:
             self.events.put(('capture-mode',(generation,enabled,url)))
 
     def _sync_live_security_policy(self):
+        recorder=getattr(self,'_browser_recorder',None)
+        if recorder is not None:
+            threading.Thread(target=recorder.set_sensitive_policy,args=(self.block_sensitive_capture.get(),),daemon=True).start()
+            return
         client=getattr(self,'client',None)
         if not client or not client.connected or not getattr(self,'capture_enabled',False):return
         block=bool(self.block_sensitive_capture.get()) if hasattr(self,'block_sensitive_capture') else True
         expr=f'window.__CDP_PICKER_BLOCK_SENSITIVE__ = {"true" if block else "false"}; window.__cdpControlPicker && window.__cdpControlPicker.setSecurityPolicy({{blockSensitive: {"true" if block else "false"}}})'
         def push():
-            try:client.call('Runtime.evaluate',{'expression':expr,'returnByValue':True},timeout=2)
+            try:
+                client.call('Runtime.evaluate',{'expression':expr,'returnByValue':True},timeout=2)
+                if frames := getattr(client,'frame_picker',None):
+                    frames.evaluate(expr)
             except Exception:pass
         threading.Thread(target=push,daemon=True).start()
 
-    def _set_connected_mode(self,enabled,client,*,preserve_jev=False):
+    def _set_connected_mode(self,enabled,client,*,preserve_jev=True):
         if not client or not client.connected:
             raise RuntimeError('请先连接指定页面。')
         self._capture_stop_ticket=None
@@ -2318,20 +2662,21 @@ class PickerApp:
         if enabled:
             ticket=uuid.uuid4().hex
             self._capture_stop_ticket=ticket
-            jev_rules_json='null'
-            try:
-                rules_file=self._settings_store.path.with_name('jev-rules.json') if hasattr(self,'_settings_store') else None
-                if rules_file and rules_file.is_file() and rules_file.stat().st_size<=65536:
-                    loaded=json.loads(rules_file.read_text(encoding='utf-8'))
-                    if isinstance(loaded,dict):jev_rules_json=json.dumps(loaded,ensure_ascii=False)
-            except (OSError,ValueError,TypeError):pass
+            jev_rules_json=json.dumps(_read_jev_rules(self),ensure_ascii=False)
             auto_jev_js='true' if preserve_jev else 'false'
+            highlight_js='true' if getattr(self, '_hover_highlight', True) else 'false'
             block_sensitive_js='true' if (bool(self.block_sensitive_capture.get()) if hasattr(self,'block_sensitive_capture') else True) else 'false'
-            source=('if (window === window.top) { window.__CDP_PICKER_AUTO_ENABLE__ = true; '
+            origin=client.call('Runtime.evaluate',{'expression':'location.origin','returnByValue':True}).get('result',{}).get('value')
+            if not isinstance(origin,str):
+                raise RuntimeError('未确认当前网页来源，无法开启采集。')
+            picker_js=SCRIPT.read_text(encoding='utf-8')
+            source=(f'if (window === window.top && location.origin === {json.dumps(origin)}) {{ window.__CDP_PICKER_AUTO_ENABLE__ = true; '
                     f'window.__CDP_PICKER_AUTO_JEV__ = {auto_jev_js}; '
+                    'window.__CDP_PICKER_JEV_CLICKS_ONLY__ = true; window.__CDP_PICKER_RECORD_INPUT_INTENT__ = true; window.__CDP_PICKER_HIDE_BANNER__ = true; '
+                    f'window.__CDP_PICKER_HOVER_HIGHLIGHT__ = {highlight_js}; '
                     f'window.__CDP_PICKER_BLOCK_SENSITIVE__ = {block_sensitive_js}; '
                     f'window.__CDP_PICKER_STOP_TICKET__ = {json.dumps(ticket)}; '
-                    f'window.__CDP_PICKER_JEV_RULES__ = {jev_rules_json}; }}\n'+SCRIPT.read_text(encoding='utf-8'))
+                    f'window.__CDP_PICKER_JEV_RULES__ = {jev_rules_json}; }}\n'+picker_js)
             self.init_script_id = client.call('Page.addScriptToEvaluateOnNewDocument', {'source': source})['identifier']
             result = client.call('Runtime.evaluate', {'expression': source, 'returnByValue': True})
             enabled_result = client.call('Runtime.evaluate', {'expression': 'window.__cdpControlPicker.state()', 'returnByValue': True})
@@ -2345,7 +2690,23 @@ class PickerApp:
             if probe.get('exceptionDetails') or not isinstance(url,str) or not url:
                 client.call('Runtime.evaluate', {'expression': DISABLE_PICKER, 'returnByValue': True})
                 raise RuntimeError('网页采集层未显示，请换普通主页面后再试。')
+            if frames := getattr(client,'frame_picker',None):
+                try:
+                    frames.start(client.capture_root_id,origin,picker_js,{
+                        '__CDP_PICKER_AUTO_ENABLE__':True,
+                        '__CDP_PICKER_AUTO_JEV__':preserve_jev,
+                        '__CDP_PICKER_JEV_CLICKS_ONLY__':True,
+                        '__CDP_PICKER_RECORD_INPUT_INTENT__':True,
+                        '__CDP_PICKER_HIDE_BANNER__':True,
+                        '__CDP_PICKER_HOVER_HIGHLIGHT__':highlight_js=='true',
+                        '__CDP_PICKER_BLOCK_SENSITIVE__':block_sensitive_js=='true',
+                        '__CDP_PICKER_JEV_RULES__':json.loads(jev_rules_json),
+                    })
+                except CDPError as error:
+                    self._log('iframe 采集未启动：'+self._safe_text(error,130))
         else:
+            if frames := getattr(client,'frame_picker',None):
+                frames.stop(DISABLE_PICKER)
             response=client.call('Runtime.evaluate', {'expression': DISABLE_PICKER, 'returnByValue': True})
             if response.get('exceptionDetails'):
                 raise RuntimeError('页面未确认停止采集，请使用主窗“关闭”。')
@@ -2405,24 +2766,43 @@ class PickerApp:
         return Workspace(selected, skill_path=durable / 'SKILL.md')
 
 
-    def _save_binding(self, payload, context_id):
+    def _save_binding(self, payload, context_id, *, frame=None, source=None):
         card = json.loads(payload)
-        client = self.client
+        if source is None:
+            client,target,session=self.client,getattr(self,'current_target',None),getattr(self,'_cross_tab_session',None)
+        else:
+            client,target,session=source
         if not isinstance(card, dict) or not client:
             raise RuntimeError('采集资料格式错误。')
         token = (card.get('ephemeral') or {}).get('elementToken')
+        control = card.get('control') or {}
+        if frame is not None:
+            frames=client.frame_picker
+            control['frameChain']=frames.describe(frame)
+            enclosing=page_identity(frame.root_url)
+            card['page']={**enclosing,'title':(target or {}).get('title') or '',
+                          'frameId':frame.frame_id}
+        elif source is not None:
+            card['page']={**page_identity(target['url']),'title':target.get('title','')}
+        execution={'session_id':frame.session_id} if frame is not None and frame.session_id is not None else {}
+        auto_click = (control.get('nameSource') == 'jev-auto-capture' and
+                      (control.get('jev') or {}).get('trigger') in ('left-click','parameter-input'))
         if token:
             try:
-                expression = 'window === window.top && window.__cdpControlPicker._resolveElement(' + json.dumps(token) + ')'
+                guard='window.__CDP_PICKER_FRAME__ === true' if frame is not None else 'window === window.top'
+                expression = guard + ' && window.__cdpControlPicker._resolveElement(' + json.dumps(token) + ')'
                 args = {'expression': expression, 'returnByValue': False, 'objectGroup': 'control-picker'}
                 if context_id:
                     args['contextId'] = context_id
-                resolved = client.call('Runtime.evaluate', args)
-                object_id = resolved.get('result', {}).get('objectId')
-                if not object_id:
-                    raise ValueError('控件已失效或不在主页面，请重新右键采集。')
+                resolved = client.call('Runtime.evaluate', args, **execution)
+                value = resolved.get('result', {})
+                if value.get('value') is False:
+                    raise ValueError('浏览器采集仅支持主页面控件或已确认所属 iframe 的控件。')
+                object_id = None if resolved.get('exceptionDetails') else value.get('objectId')
+                if not object_id and not auto_click:
+                    raise ValueError('控件已失效或不在主页面，请重新按 Alt＋右键采集。')
                 if object_id:
-                    ax = client.call('Accessibility.getPartialAXTree', {'objectId': object_id, 'fetchRelatives': False})
+                    ax = client.call('Accessibility.getPartialAXTree', {'objectId': object_id, 'fetchRelatives': False}, **execution)
                     nodes = ax.get('nodes') or []
                     if nodes:
                         role = (nodes[0].get('role') or {}).get('value')
@@ -2431,16 +2811,15 @@ class PickerApp:
                             card.setdefault('control', {})['role'] = {'value': role, 'source': 'cdp-accessibility'}
                         if name:
                             card.setdefault('control', {})['accessibleName'] = name
-                client.call('Runtime.releaseObjectGroup', {'objectGroup': 'control-picker'})
+                client.call('Runtime.releaseObjectGroup', {'objectGroup': 'control-picker'}, **execution)
             except ValueError:
                 raise
             except Exception:
                 pass  # DOM hints remain labelled as hints; never claim an AX result.
         else:
-            raise ValueError('采集资料缺少当前控件身份，请重新右键采集。')
-        card.setdefault('page', {})['targetId'] = self.current_target.get('id') if self.current_target else ''
+            raise ValueError('采集资料缺少当前控件身份，请重新按 Alt＋右键采集。')
+        card.setdefault('page', {})['targetId'] = target.get('id') if target else ''
         record = self._workspace().save_capture(card)
-        session = getattr(self, '_cross_tab_session', None)
         if session is not None:
             jev_info = (record.get('control') or {}).get('jev') or {}
             session.record_capture(
@@ -2448,6 +2827,10 @@ class PickerApp:
                 record.get('captureId') or '',
                 jev_kind=jev_info.get('kind'),
                 trigger=jev_info.get('trigger'),
+                # The browser-wide dispatcher admits events in wire order. The card
+                # retains the browser timestamp alongside that observed timeline.
+                occurred_at=record.get('createdAt') if source is None else None,
+                url=(record.get('page') or {}).get('url'),
             )
         self.events.put(('saved', record))
 
@@ -2606,6 +2989,8 @@ def main(argv=None):
         except Exception:
             pass
     root = tk.Tk()
+    if not args.smoke_test:
+        root.withdraw()
     app = PickerApp(root, args.workspace, args.endpoint)
     if args.zcode_cli is not None:app.zcode_path.set(args.zcode_cli)
     if args.desktop_bridge is not None:app.desktop_bridge_path.set(str(args.desktop_bridge))
@@ -2616,6 +3001,8 @@ def main(argv=None):
         args.smoke_test.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         root.withdraw()
         root.after(50, app.on_close)
+    else:
+        app.show_capture_orb()
     root.mainloop()
 
 

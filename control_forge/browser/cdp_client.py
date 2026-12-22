@@ -97,7 +97,7 @@ class CDPClient:
     API:
         list_pages() -> [{id, title, url, webSocketDebuggerUrl, ...}]
         connect(page_dict_or_target_id)
-        call(method, params=None, timeout=10) -> result
+        call(method, params=None, timeout=10, session_id=None) -> result
         close()  # No CDP browser/page close command is sent.
 
     on_event receives raw CDP event dictionaries. A local CDP.disconnected event
@@ -248,11 +248,13 @@ class CDPClient:
         self._dispatcher.start()
         self._reader.start()
 
-    def call(self, method: str, params: dict | None = None, timeout: float = 10):
+    def call(self, method: str, params: dict | None = None, timeout: float = 10, *, session_id: str | None = None):
         if not isinstance(method, str) or not method:
             raise ValueError("CDP method must be a nonempty string")
         if params is not None and not isinstance(params, dict):
             raise TypeError("CDP params must be a dictionary or None")
+        if session_id is not None and (not isinstance(session_id, str) or not session_id):
+            raise ValueError("CDP session ID must be a nonempty string")
         if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("CDP timeout must be greater than zero")
         with self._state_lock:
@@ -264,7 +266,10 @@ class CDPClient:
             pending = _Pending(method)
             self._pending[request_id] = pending
         try:
-            message = json.dumps({"id": request_id, "method": method, "params": params or {}}, ensure_ascii=False)
+            request = {"id": request_id, "method": method, "params": params or {}}
+            if session_id is not None:
+                request["sessionId"] = session_id
+            message = json.dumps(request, ensure_ascii=False)
         except (TypeError, ValueError):
             with self._state_lock:
                 self._pending.pop(request_id, None)
@@ -336,7 +341,7 @@ class CDPClient:
                 with self._state_lock:
                     selected_id = (self._target or {}).get("id")
                 lost_target = selected_id and method in {"Target.targetDestroyed", "Target.detachedFromTarget"} and params.get("targetId") == selected_id
-                if method == "Inspector.detached" or lost_target:
+                if (method == "Inspector.detached" and not payload.get("sessionId")) or lost_target:
                     reason = str(params.get("reason") or "Selected Chrome page was detached")
                     self._break_connection(socket, generation, reason)
                     return
@@ -352,6 +357,9 @@ class CDPClient:
             item = events.get()
             if item is None:
                 return
+            if isinstance(item, threading.Event):
+                item.set()
+                continue
             generation, event = item
             with self._state_lock:
                 current = generation == self._generation
@@ -360,6 +368,15 @@ class CDPClient:
                     self.on_event(event)
                 except Exception as error:
                     self.last_callback_error = error
+
+    def drain_events(self, timeout=8):
+        """Wait for events already received by this client to reach its callback."""
+        with self._state_lock:
+            if not self._ws or self._event_queue is None:
+                return False
+            barrier = threading.Event()
+            self._event_queue.put_nowait(barrier)
+        return barrier.wait(timeout)
 
     @staticmethod
     def _close_socket(socket):

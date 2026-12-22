@@ -122,7 +122,7 @@ test('JEV classifies controls, captures left-click & input+enter, blocks passwor
     assert.ok(!JSON.stringify(saved).includes('eyJhbGciOiJIUzI1NiJ9'));
 
     // 6. Right-click STILL opens modal with JEV suggestion pill
-    await page.locator('#custom-btn').click({button: 'right'});
+    await page.locator('#custom-btn').click({button: 'right', modifiers: ['Alt']});
     await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
     const pillText = await page.evaluate(() => window.testPickerRoot.querySelector('[data-ui="jev-apply"]').textContent);
     assert.ok(pillText.includes('月报导出'));
@@ -130,6 +130,162 @@ test('JEV classifies controls, captures left-click & input+enter, blocks passwor
       window.testPickerRoot.querySelector('[data-ui="jev-apply"]').getBoundingClientRect().toJSON());
     await page.mouse.click(pillBox.x + pillBox.width / 2, pillBox.y + pillBox.height / 2);
     assert.equal(await page.evaluate(() => window.testPickerRoot.querySelector('#picker-description').value), '导出当月报表');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('desktop left-click mode keeps real page behavior and separates rule, locator and outcome', async () => {
+  const browser = await chromium.launch({executablePath: process.env.PICKER_TEST_BROWSER || undefined});
+  try {
+    const page = await browser.newPage();
+    const saved = [];
+    await page.exposeFunction('__cdpControlPickerSave', raw => saved.push(JSON.parse(raw)));
+    await page.setContent(`<base href="https://picker.example.test/"><form action="#confirm" onsubmit="event.preventDefault()">
+      <button id="confirm">确认</button></form>
+      <form role="search" onsubmit="event.preventDefault()">
+      <input id="query" type="search"><button id="search">搜索</button></form>
+      <form method="post" role="search" onsubmit="event.preventDefault()"><button id="post">查询</button></form>
+      <form method="post" action="/pay" onsubmit="event.preventDefault()"><button id="pay">查询</button></form>
+      <section role="dialog" aria-label="删除申请"><button id="dialog-confirm">确定</button></section>
+      <button id="delete"><span>删除记录</span></button>
+      <div><button class="details">详情</button></div><div><button class="details">详情</button></div>
+      <script>
+        window.pageClicks = 0;
+        document.addEventListener('click', () => window.pageClicks++);
+        document.querySelector('#delete').addEventListener('click', event => event.currentTarget.remove());
+      </script>`);
+    await page.evaluate(() => {
+      window.__CDP_PICKER_AUTO_ENABLE__ = true;
+      window.__CDP_PICKER_AUTO_JEV__ = true;
+      window.__CDP_PICKER_JEV_CLICKS_ONLY__ = true;
+      window.__CDP_PICKER_HIDE_BANNER__ = true;
+      window.__CDP_PICKER_JEV_RULES__ = {
+        customRules: [{kind: 'fixture-read', risk: 'readonly', match: {selector: '#delete'}}],
+      };
+    });
+    await page.evaluate(source);
+    assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().bannerVisible), false);
+    await page.evaluate(() => document.querySelector('#search').click());
+    await page.locator('#query').fill('sample text');
+    await page.locator('#query').press('Enter');
+    await page.locator('#confirm').click();
+    await page.locator('#search').click();
+    await page.locator('#post').click();
+    await page.locator('#pay').click();
+    await page.locator('#dialog-confirm').click();
+    await page.locator('#delete span').click();
+    await page.locator('.details').last().click();
+    assert.deepEqual(saved.map(card => card.control.id), ['confirm', 'search', 'post', 'pay', 'dialog-confirm', 'delete', '']);
+    assert.deepEqual(saved.map(card => card.control.jev.risk), [
+      'write_guard', 'readonly', 'unknown', 'write_guard', 'write_guard', 'write_guard', 'unknown',
+    ]);
+    assert.deepEqual(saved.map(card => card.control.jev.matchedRule), [
+      'builtin:unconfirmed_submit', 'builtin:submit_action', 'builtin:search_post_conflict', 'builtin:dangerous_write',
+      'builtin:dangerous_write', 'builtin:dangerous_write', 'builtin:button_action',
+    ]);
+    assert.deepEqual(saved[2].control.jev.evidence, ['search-intent', 'form-post']);
+    assert.deepEqual(saved[3].control.jev.evidence, ['action-path']);
+    assert.deepEqual(saved[4].control.jev.evidence, ['confirmation-heading']);
+    assert.equal(saved[5].control.closestActionableAncestor.tagName, 'button');
+    assert.equal(saved[5].control.clickedTagName, 'span');
+    assert.equal(saved[6].control.jev.locatorStatus, 'needs-review');
+    assert.equal(saved[6].control.jev.reviewRequired, true);
+    assert.ok(saved.every(card => card.validation.runtimeValidation === 'unvalidated'));
+    assert.ok(saved.every(card => card.control.jev.sample === undefined));
+    assert.equal(await page.evaluate(() => window.pageClicks), 9);
+    assert.equal(await page.locator('#delete').count(), 0);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('matches search suggestions and shared document controls from DOM semantics', async () => {
+  const browser = await chromium.launch({executablePath: process.env.PICKER_TEST_BROWSER || undefined});
+  try {
+    const page = await browser.newPage();
+    const saved = [];
+    await page.exposeFunction('__cdpControlPickerSave', raw => saved.push(JSON.parse(raw)));
+    await page.setContent(`
+      <input type="search" aria-controls="results">
+      <ul id="results" role="listbox"><li role="option"><a href="#saturn"><span>Saturn</span></a></li></ul>
+      <div role="menubar"><div id="view" role="menuitem" tabindex="0"><span>查看</span></div></div>
+      <div role="menu"><div id="delete" role="menuitem" tabindex="0">删除文档</div></div>
+      <div role="menu"><div id="unavailable" role="menuitem" aria-disabled="true">暂不可用</div></div>
+      <div role="toolbar"><input aria-label="缩放比例"></div>
+      <div role="tablist"><div id="summary" role="tab">汇总表</div></div>
+      <div role="grid"><div role="row"><div id="b2" role="gridcell">B2</div></div></div>
+      <canvas id="drawn-sheet" width="80" height="70"></canvas>
+      <iframe id="embedded-sheet" srcdoc="<button>Sheet tab</button>"></iframe>`);
+    await page.evaluate(() => {
+      window.__CDP_PICKER_AUTO_ENABLE__ = true;
+      window.__CDP_PICKER_AUTO_JEV__ = true;
+      window.__CDP_PICKER_HIDE_BANNER__ = true;
+    });
+    await page.evaluate(source);
+    for (const selector of ['li span', '#view span', '#delete', '[aria-label="缩放比例"]', '#summary', '#b2', '#drawn-sheet']) {
+      await page.locator(selector).click();
+    }
+    const disabled = await page.locator('#unavailable').boundingBox();
+    await page.mouse.click(disabled.x + disabled.width / 2, disabled.y + disabled.height / 2);
+    await page.frameLocator('#embedded-sheet').getByRole('button').click();
+    assert.deepEqual(saved.map(card => card.control.jev.kind), [
+      'search_suggestion', 'menu_open', 'dangerous_write', 'view_zoom', 'tab_select', 'grid_cell',
+    ]);
+    assert.equal(saved[1].control.id, 'view');
+    assert.equal(saved[5].control.jev.reviewRequired, true);
+    assert.ok(saved.every(card => card.validation.runtimeValidation === 'unvalidated'));
+  } finally {
+    await browser.close();
+  }
+});
+
+test('session records when a search parameter was entered without keeping the value', async () => {
+  const browser = await chromium.launch({executablePath: process.env.PICKER_TEST_BROWSER || undefined});
+  try {
+    const page = await browser.newPage();
+    const saved = [];
+    await page.exposeFunction('__cdpControlPickerSave', raw => saved.push(JSON.parse(raw)));
+    await page.setContent('<input id="q" type="search"><input id="password" type="password">');
+    await page.evaluate(() => {
+      window.__CDP_PICKER_AUTO_ENABLE__ = true;
+      window.__CDP_PICKER_AUTO_JEV__ = true;
+      window.__CDP_PICKER_JEV_CLICKS_ONLY__ = true;
+      window.__CDP_PICKER_RECORD_INPUT_INTENT__ = true;
+    });
+    await page.evaluate(source);
+    await page.locator('#q').pressSequentially('fictional search sample');
+    await page.locator('#password').fill('unrecorded fixture secret');
+    assert.deepEqual(saved.map(card => card.control.jev.trigger), ['parameter-input']);
+    assert.equal(saved[0].control.jev.kind,'search_input');
+    assert.match(saved[0].createdAt,/T.*Z$/);
+    assert.doesNotMatch(JSON.stringify(saved),/fictional search sample|unrecorded fixture secret/);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('browser-wide recording preserves individual trusted clicks and ignores scripted clicks', async () => {
+  const browser = await chromium.launch({executablePath: process.env.PICKER_TEST_BROWSER || undefined});
+  try {
+    const page = await browser.newPage();
+    const saved = [];
+    await page.exposeFunction('__cdpControlPickerSave', raw => saved.push(JSON.parse(raw)));
+    await page.setContent('<button id="repeat">Repeat</button><div id="plain">Plain DOM</div><input type="password" id="secret">');
+    await page.evaluate(() => {
+      window.__CDP_PICKER_BROWSER_EVENTS__ = true;
+      window.__CDP_PICKER_AUTO_ENABLE__ = true;
+      window.__CDP_PICKER_AUTO_JEV__ = true;
+      window.__CDP_PICKER_HIDE_BANNER__ = true;
+    });
+    await page.evaluate(source);
+    await page.evaluate(() => document.getElementById('repeat').click());
+    await page.locator('#repeat').dblclick();
+    await page.locator('#plain').click();
+    await page.locator('#secret').click();
+    assert.deepEqual(saved.map(card => card.control.id), ['repeat','repeat','plain']);
+    assert.equal(new Set(saved.map(card => card.captureId)).size, 3);
+    assert.ok(saved.every(card => card.control.jev.trigger === 'left-click'));
   } finally {
     await browser.close();
   }

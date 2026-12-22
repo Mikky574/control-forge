@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import re
+import time
 import uuid
 
 
@@ -124,9 +125,14 @@ IID_IUIAutomation2 = GUID.from_str("34723aff-0c9d-49d0-9896-7ab52df8cd8a")
 UIA_PUT_AUTO_SET_FOCUS = 59  # IUIAutomation2::put_AutoSetFocus in UIAutomationClient.h
 UIA_PUT_CONNECTION_TIMEOUT = 61
 UIA_PUT_TRANSACTION_TIMEOUT = 63
-UIA_PREVIEW_PROPERTIES = (30001, 30002, 30003, 30005, 30020)  # Rectangle, process, type, name, handle.
+UIA_PREVIEW_PROPERTIES = (30001, 30002, 30003, 30005, 30020, 30022)  # Rectangle, process, type, name, handle, offscreen.
 UIA_CAPTURE_PROPERTIES = (*UIA_PREVIEW_PROPERTIES, 30010, 30011, 30012, 30019)  # Enabled, ID, class, password.
 UIA_CACHED_PROPERTY_OFFSET = 32
+PICKABLE_UIA_TYPES = {"Button", "CheckBox", "ComboBox", "Edit", "Hyperlink", "ListItem",
+                      "MenuItem", "RadioButton", "Slider", "Spinner", "TabItem", "TreeItem",
+                      "DataItem", "SplitButton", "HeaderItem"}
+PICK_SNAPSHOT_SECONDS = 0.35
+MAX_PICK_ELEMENTS = 1500
 IID_IUIAutomationInvokePattern = GUID.from_str("fb377fbe-8ea6-46d5-9c73-6499642d3059")
 IID_IUIAutomationValuePattern = GUID.from_str("a94cd8b1-0844-4cd6-9d2d-640537ab39e9")
 IID_IUIAutomationTogglePattern = GUID.from_str("94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70")
@@ -532,6 +538,7 @@ class UIABackgroundDriver:
         self._uia = ctypes.c_void_p()
         self._preview_cache = None
         self._capture_cache = None
+        self._pick_snapshot = None
         try:
             hr = ole32.CoCreateInstance(
                 ctypes.byref(CLSID_CUIAutomation8),
@@ -645,6 +652,7 @@ class UIABackgroundDriver:
             "controlType": ctype,
             "controlTypeName": CONTROL_TYPE_NAMES.get(ctype, str(ctype)),
             "nativeHwnd": int(read(36, wintypes.HWND).value or 0),
+            "offscreen": bool(read(38, wintypes.BOOL).value),
             "rect": {
                 "left": rect.left, "top": rect.top, "right": rect.right, "bottom": rect.bottom,
                 "width": rect.right - rect.left, "height": rect.bottom - rect.top,
@@ -687,6 +695,100 @@ class UIABackgroundDriver:
         finally:
             _com_release(el)
 
+    @staticmethod
+    def _array_element(array, index):
+        element = ctypes.c_void_p()
+        hr = _vtable_call(array, 4, ctypes.c_long,
+                          (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)), index, ctypes.byref(element))
+        return element if hr >= 0 and element.value else None
+
+    def _pick_array(self, hwnd):
+        root = self._element_from_handle(hwnd)
+        condition = None
+        array = ctypes.c_void_p()
+        try:
+            condition = self._create_true_condition()
+            hr = _vtable_call(
+                root, 8, ctypes.c_long,  # IUIAutomationElement::FindAllBuildCache
+                (ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)),
+                TreeScope_Subtree, condition, self._preview_cache, ctypes.byref(array),
+            )
+            if hr >= 0 and array.value:
+                return array
+            _com_release(array)
+            return None
+        finally:
+            _com_release(condition)
+            _com_release(root)
+
+    def _pick_candidates(self, array):
+        length = ctypes.c_int()
+        hr = _vtable_call(array, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(length))
+        if hr < 0 or length.value > MAX_PICK_ELEMENTS:
+            return []
+        candidates = []
+        for index in range(length.value):
+            element = self._array_element(array, index)
+            if element is None:
+                continue
+            try:
+                info = self._read_element_info(element, cached=True, preview=True)
+                if (not info["offscreen"] and info["controlTypeName"] in PICKABLE_UIA_TYPES
+                        and info["rect"]["width"] > 2 and info["rect"]["height"] > 2):
+                    candidates.append((index, info))
+            finally:
+                _com_release(element)
+        return candidates
+
+    @staticmethod
+    def _narrowest_hit(candidates, x, y, container):
+        def contains(outer, inner):
+            return (outer["left"] <= inner["left"] and outer["top"] <= inner["top"]
+                    and inner["right"] <= outer["right"] and inner["bottom"] <= outer["bottom"])
+
+        hits = [(index, info) for index, info in candidates if contains(container, info["rect"])
+                and info["rect"]["left"] <= x < info["rect"]["right"]
+                and info["rect"]["top"] <= y < info["rect"]["bottom"]]
+        if not hits:
+            return None
+        index, info = min(hits, key=lambda hit: hit[1]["rect"]["width"] * hit[1]["rect"]["height"])
+        rect = info["rect"]
+        if any(other_index != index and (other["rect"] == rect or not contains(other["rect"], rect))
+               for other_index, other in hits):
+            return None
+        return index, info
+
+    def element_in_window_at_point(self, hwnd, x, y, container, *, preview=False):
+        """Refine a provider's container-only hit to an unambiguous, visible descendant."""
+        if not self._preview_cache:
+            return None
+        now = time.monotonic()
+        snapshot = self._pick_snapshot
+        if preview and snapshot and snapshot[0] == hwnd and now < snapshot[1]:
+            hit = self._narrowest_hit(snapshot[2], x, y, container)
+            return hit[1] if hit else None
+        array = self._pick_array(hwnd)
+        if array is None:
+            return None
+        try:
+            candidates = self._pick_candidates(array)
+            self._pick_snapshot = hwnd, time.monotonic() + PICK_SNAPSHOT_SECONDS, candidates
+            hit = self._narrowest_hit(candidates, x, y, container)
+            if preview or hit is None:
+                return hit[1] if hit else None
+            element = self._array_element(array, hit[0])
+            if element is None:
+                return None
+            try:
+                info = self._read_element_info(element)
+                before = hit[1]
+                if not info["offscreen"] and all(info[key] == before[key] for key in ("name", "controlType", "rect")):
+                    return info
+            finally:
+                _com_release(element)
+        finally:
+            _com_release(array)
+
     def _iter_elements(self, hwnd: int):
         root = self._element_from_handle(hwnd)
         cond = self._create_true_condition()
@@ -702,13 +804,8 @@ class UIABackgroundDriver:
             length = ctypes.c_int(0)
             _vtable_call(arr, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_int),), ctypes.byref(length))
             for idx in range(length.value):
-                el = ctypes.c_void_p()
-                hr = _vtable_call(
-                    arr, 4, ctypes.c_long,
-                    (ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)),
-                    idx, ctypes.byref(el),
-                )
-                if hr >= 0 and el.value:
+                el = self._array_element(arr, idx)
+                if el is not None:
                     try:
                         yield el
                     finally:

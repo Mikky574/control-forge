@@ -198,7 +198,9 @@ class AppRecordTests(unittest.TestCase):
         self.assertEqual(workers,[],'Query-only change keeps the same capture route')
         picker._handle_cdp(event('root',self.other))
         self.assertEqual(list(picker.record_list.records),['cap-other'])
-        self.assertEqual(len(workers),1,'Moving to a new route pauses capture for reconfirmation')
+        self.assertEqual(workers,[],'Moving to a same-origin route keeps the recording active')
+        self.assertTrue(picker.capture_enabled)
+        self.assertEqual(picker.current_identity,app.identity(self.other))
 
     def test_changed_endpoint_requires_new_page_discovery(self):
         picker=self.picker

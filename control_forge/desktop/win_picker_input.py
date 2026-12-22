@@ -8,10 +8,14 @@ import os
 import threading
 from typing import NamedTuple
 
-from control_forge.desktop.win_bg_driver import GWL_STYLE, _get_class_name, _get_window_rect, get_process_name, is_key_pressed, kernel32, user32, win_target_url
+from control_forge.desktop.win_bg_driver import GWL_STYLE, WNDENUMPROC, _get_class_name, _get_window_rect, get_process_name, is_key_pressed, kernel32, user32, win_target_url
 
 
+GA_PARENT = 1
 GA_ROOT = 2
+WEB_RENDERERS = {"Chrome_RenderWidgetHostHWND", "Internet Explorer_Server"}
+BROWSER_PROCESSES = {"chrome.exe", "chromium.exe", "msedge.exe", "brave.exe",
+                     "vivaldi.exe", "opera.exe", "opera_gx.exe", "arc.exe", "iexplore.exe"}
 WH_MOUSE_LL = 14
 WM_RBUTTONDOWN = 0x0204
 WM_RBUTTONUP = 0x0205
@@ -70,13 +74,55 @@ def window_pid(hwnd):
     return pid.value
 
 
+def _is_web_surface(hwnd, root, pid, x, y):
+    # The window class is shared by standalone browsers and desktop apps built
+    # with Electron or WebView. Only standalone browser content belongs to CDP.
+    root_class = _get_class_name(root)
+    if (not root_class.startswith("Chrome_WidgetWin_") and
+            root_class != "IEFrame" and _get_class_name(hwnd) not in WEB_RENDERERS):
+        return False
+    if get_process_name(pid).casefold() not in BROWSER_PROCESSES:
+        return False
+
+    window = hwnd
+    while window:
+        if _get_class_name(window) in WEB_RENDERERS:
+            return True
+        if window == root:
+            break
+        window = user32.GetAncestor(window, GA_PARENT)
+
+    if not root_class.startswith("Chrome_WidgetWin_"):
+        return False
+
+    # Chromium sometimes gives WindowFromPhysicalPoint its frame rather than
+    # the renderer. Compare physical renderer bounds and leave unknown areas alone.
+    renderer_found = False
+    renderer_hit = False
+
+    @WNDENUMPROC
+    def check_renderer(child, _data):
+        nonlocal renderer_found, renderer_hit
+        if _get_class_name(child) not in WEB_RENDERERS or not user32.IsWindowVisible(child):
+            return True
+        rect = _get_window_rect(child)
+        if rect["left"] < rect["right"] and rect["top"] < rect["bottom"]:
+            renderer_found = True
+            renderer_hit = rect["left"] <= x < rect["right"] and rect["top"] <= y < rect["bottom"]
+        return not renderer_hit
+
+    with physical_coordinates():
+        user32.EnumChildWindows(root, check_renderer, 0)
+    return renderer_hit or not renderer_found
+
+
 def hit_at(x, y):
     hwnd = user32.WindowFromPhysicalPoint(wintypes.POINT(x, y))
     if not hwnd:
         return None
     root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
     pid = window_pid(root)
-    if not pid or pid == os.getpid():
+    if not pid or pid == os.getpid() or _is_web_surface(hwnd, root, pid, x, y):
         return None
     return DesktopHit(x, y, hwnd, root, pid)
 
@@ -107,6 +153,12 @@ def target_for_hit(hit):
 
 
 def element_at_hit(uia, hit, *, preview=False):
+    def refine(rect):
+        try:
+            return uia.element_in_window_at_point(hit.root, hit.x, hit.y, rect, preview=preview)
+        except OSError:
+            return None
+
     try:
         info = uia.element_from_point(hit.x, hit.y, preview=preview)
     except OSError:
@@ -115,9 +167,11 @@ def element_at_hit(uia, hit, *, preview=False):
         rect = info["rect"]
         native = info["nativeHwnd"]
         in_window = not native or user32.GetAncestor(native, GA_ROOT) == hit.root
-        if (info["pid"] != os.getpid() and in_window
+        if (info["pid"] != os.getpid() and in_window and not info.get("offscreen")
                 and rect["left"] <= hit.x < rect["right"]
                 and rect["top"] <= hit.y < rect["bottom"]):
+            if info["controlTypeName"] in {"Window", "Pane", "Document", "Group", "Custom"}:
+                return refine(rect) or info
             return info
 
     # Some applications expose only their Win32 window or child HWND.
@@ -125,6 +179,8 @@ def element_at_hit(uia, hit, *, preview=False):
         rect = _get_window_rect(hit.hwnd)
     if not (rect["left"] <= hit.x < rect["right"] and rect["top"] <= hit.y < rect["bottom"]):
         return None
+    if found := refine(rect):
+        return found
     class_name = _get_class_name(hit.hwnd)
     edit = class_name.lower() == "edit" or class_name.lower().startswith("richedit")
     return {

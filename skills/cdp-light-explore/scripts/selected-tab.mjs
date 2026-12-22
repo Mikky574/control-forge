@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 
 async function selectedPage(file) {
-  const {cdp, start} = JSON.parse(await readFile(file, 'utf8'));
+  const {cdp, start} = typeof file === 'string' ? JSON.parse(await readFile(file, 'utf8')) : file;
   const endpoint = new URL(cdp.endpoint);
   if (endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) ||
       endpoint.username || endpoint.password || endpoint.pathname !== '/' || endpoint.search || endpoint.hash) {
@@ -37,13 +37,13 @@ export async function withSelectedTab(file, use) {
     const message = JSON.parse(data);
     const settle = pending.get(message.id);
     if (settle) settle(message.error ? Error('CDP rejected the method') : null, message.result);
-    if (message.method) eventHandler?.(message.method, message.params);
+    if (message.method) eventHandler?.(message.method, message.params, message.sessionId);
   });
   ws.addEventListener('close', () => {
     for (const settle of pending.values()) settle(Error('CDP connection closed'));
   });
 
-  function call(method, params = {}, timeoutMs = 3000) {
+  function call(method, params = {}, timeoutMs = 3000, sessionId) {
     return new Promise((resolve, reject) => {
       if (ws.readyState !== WebSocket.OPEN) {
         reject(Error('CDP connection is not open'));
@@ -59,7 +59,7 @@ export async function withSelectedTab(file, use) {
       const timer = setTimeout(() => settle(Error('CDP timed out: ' + method)), timeoutMs);
       pending.set(requestId, settle);
       try {
-        ws.send(JSON.stringify({id: requestId, method, params}));
+        ws.send(JSON.stringify({id: requestId, method, params, ...(sessionId ? {sessionId} : {})}));
       } catch (error) {
         settle(error);
       }

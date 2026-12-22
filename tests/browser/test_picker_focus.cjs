@@ -52,7 +52,7 @@ test('picker initializes, stays styled, and saves under enforced Trusted Types a
     });
     await page.evaluate(source);
     await page.evaluate(() => window.__cdpControlPicker.enable());
-    assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().version), '1.1.5');
+    assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().enabled), true);
     assert.deepEqual(await page.evaluate(() => {
       const banner = window.testPickerRoot.querySelector('.banner');
       return {background: getComputedStyle(banner).backgroundColor, visible: banner.getBoundingClientRect().height > 0};
@@ -61,7 +61,7 @@ test('picker initializes, stays styled, and saves under enforced Trusted Types a
     assert.equal(await page.evaluate(() => window.siteClicks), 1);
     await page.locator('#target').hover();
     assert.equal(await page.evaluate(() => window.testPickerRoot.querySelector('.outline').hidden), false);
-    await page.locator('#target').click({button: 'right'});
+    await page.locator('#target').click({button: 'right', modifiers: ['Alt']});
     await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
     assert.equal(await page.evaluate(() => window.testPickerRoot.activeElement.id), 'picker-description');
     const purpose = 'Translate the fixture; <button> stays plain text';
@@ -104,7 +104,9 @@ for (const nativeDialog of [false, true]) {
           if (!site.contains(event.target)) search.focus();
         }, true);
         window.siteKeys = 0;
-        document.addEventListener('keydown', () => window.siteKeys++);
+        document.addEventListener('keydown', event => {
+          if (event.key !== 'Alt') window.siteKeys++;
+        });
         const attach = Element.prototype.attachShadow;
         Element.prototype.attachShadow = function (options) {
           const root = attach.call(this, options);
@@ -120,7 +122,7 @@ for (const nativeDialog of [false, true]) {
       assert.equal(await page.evaluate(() => window.testPickerRoot.querySelector('.outline').hidden), false);
       assert.equal(await page.evaluate(() => window.testPickerRoot.querySelector('.visuals').matches(':popover-open')), true);
       assert.equal(await page.evaluate(() => getComputedStyle(window.testPickerRoot.querySelector('.visuals')).pointerEvents), 'none');
-      await search.click({button: 'right'});
+      await search.click({button: 'right', modifiers: ['Alt']});
       await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
       const activePickerField = () => page.evaluate(() => window.testPickerRoot.activeElement?.id ?? null);
@@ -152,7 +154,7 @@ for (const nativeDialog of [false, true]) {
       assert.equal(await search.evaluate(element => document.activeElement === element), true);
       assert.equal(await search.inputValue(), 'existing site query');
 
-      await search.click({button: 'right'});
+      await search.click({button: 'right', modifiers: ['Alt']});
       await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
       await page.keyboard.press('Escape');
       assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().formOpen), false);
@@ -212,9 +214,11 @@ test('hovered DOM layer is the exact right-button capture, even when the site sw
     // Return to the leaf, then explicitly select its outer div again.
     await page.locator('#inner').hover();
     await page.keyboard.press('Alt+ArrowUp');
+    await page.keyboard.down('Alt');
     await page.mouse.click(...await page.locator('#inner').evaluate(element => {
       const box = element.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2];
     }), {button: 'right'});
+    await page.keyboard.up('Alt');
     await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
     assert.match(await page.evaluate(() => window.testPickerRoot.querySelector('.preview').textContent), /^div ·/);
     await page.evaluate(() => {
@@ -234,9 +238,11 @@ test('hovered DOM layer is the exact right-button capture, even when the site sw
     await page.waitForFunction(() => window.__cdpControlPicker.state().hoverTarget?.id === 'inner');
     assert.equal(await page.evaluate(() => scrollY), 0);
     assert.match(await page.evaluate(() => window.testPickerRoot.querySelector('.target-label strong').textContent), /span#inner/);
+    await page.keyboard.down('Alt');
     await page.mouse.click(...await page.locator('#inner').evaluate(element => {
       const box = element.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2];
     }), {button: 'right'});
+    await page.keyboard.up('Alt');
     await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
     assert.match(await page.evaluate(() => window.testPickerRoot.querySelector('.preview').textContent), /^span ·/);
     await page.keyboard.press('Escape');
@@ -247,9 +253,11 @@ test('hovered DOM layer is the exact right-button capture, even when the site sw
     await page.locator('#inner').hover();
     assert.equal((await hover()).id, 'action');
     assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().bannerVisible), false);
+    await page.keyboard.down('Alt');
     await page.mouse.click(...await page.locator('#inner').evaluate(element => {
       const box = element.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2];
     }), {button: 'right'});
+    await page.keyboard.up('Alt');
     await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
     await page.evaluate(() => window.__cdpControlPicker.disable());
     assert.equal(await page.locator('#__cdp_control_picker_root__').count(), 0);
@@ -283,16 +291,16 @@ test('capture names distinguish a search input and submit, and named links stay 
         window.testPickerRoot.querySelector('form').requestSubmit();
       });
     }
-    await page.locator('#query').click({button:'right'});
+    await page.locator('#query').click({button:'right', modifiers:['Alt']});
     await save('搜索（输入框）');
-    await page.locator('#submit').click({button:'right'});
+    await page.locator('#submit').click({button:'right', modifiers:['Alt']});
     await save('搜索（按钮）');
-    await page.locator('#year a').first().click({button:'right'});
+    await page.locator('#year a').first().click({button:'right', modifiers:['Alt']});
     await save('2026以来');
     await page.evaluate(() => {
       const correct = document.querySelector('#pages a');
       const outside = document.querySelector('#other a');
-      correct.dispatchEvent(new PointerEvent('pointerdown', {button:2, bubbles:true, composed:true}));
+      correct.dispatchEvent(new PointerEvent('pointerdown', {button:2, altKey:true, bubbles:true, composed:true}));
       outside.dispatchEvent(new MouseEvent('contextmenu', {button:2, bubbles:true, composed:true}));
       correct.dispatchEvent(new MouseEvent('mouseup', {button:2, bubbles:true, composed:true}));
     });
@@ -341,8 +349,11 @@ test('banner Hide continues capture; close stops locally and signals desktop rem
     assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().enabled), true);
     assert.equal(await page.evaluate(() => window.__CDP_PICKER_AUTO_ENABLE__), true);
     await page.locator('#target').click({button: 'right'});
+    assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().formOpen), false);
+    assert.equal(await page.evaluate(() => window.siteMenus), 1);
+    await page.locator('#target').click({button: 'right', modifiers: ['Alt']});
     await page.waitForFunction(() => window.__cdpControlPicker.state().formOpen);
-    assert.equal(await page.evaluate(() => window.siteMenus), 0);
+    assert.equal(await page.evaluate(() => window.siteMenus), 1);
     await page.keyboard.press('Escape');
 
     // Programmatic cleanup/re-enable produces no user-stop signal.
@@ -355,7 +366,7 @@ test('banner Hide continues capture; close stops locally and signals desktop rem
     assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().enabled), false);
     assert.equal(await page.locator('#__cdp_control_picker_root__').count(), 0);
     await page.locator('#target').click({button: 'right'});
-    assert.equal(await page.evaluate(() => window.siteMenus), 1);
+    assert.equal(await page.evaluate(() => window.siteMenus), 2);
     assert.equal(await page.evaluate(() => window.__cdpControlPicker.state().formOpen), false);
     await page.reload();
     assert.equal(await page.evaluate(() => typeof window.__cdpControlPicker), 'undefined');

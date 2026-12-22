@@ -199,6 +199,22 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(events[-1]["params"]["targetId"], "demo-page")
         self.assertFalse(events[-1]["params"]["intentional"])
 
+    def test_child_session_commands_and_detachment_preserve_selected_page(self):
+        received = threading.Event()
+        events = []
+        def callback(event):
+            events.append(event)
+            received.set()
+        socket = self.attach(callback=callback)
+        self.client.call("Page.enable", session_id="child")
+        self.assertEqual(socket.sent[0]["sessionId"], "child")
+        socket.emit({"method":"Inspector.detached", "sessionId":"child", "params":{"reason":"target_closed"}})
+        self.assertTrue(received.wait(1))
+        self.assertEqual(events[0]["sessionId"], "child")
+        self.assertTrue(self.client.connected)
+        self.client.call("Runtime.enable")
+        self.assertNotIn("sessionId", socket.sent[-1])
+
     def test_callback_failure_does_not_kill_reader_or_dispatcher(self):
         received = threading.Event()
         def callback(event):

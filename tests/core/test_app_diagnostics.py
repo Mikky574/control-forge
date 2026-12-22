@@ -676,8 +676,8 @@ class AppDiagnosticsTests(unittest.TestCase):
             self.assertFalse(result['nativeSessions']);self.assertFalse(result['authorized'])
 
     def test_gui_cli_option_only_sets_the_initial_selection(self):
-        root=SimpleNamespace(mainloop=lambda:None)
-        controller=SimpleNamespace(zcode_path=FakeValue(''))
+        root=SimpleNamespace(mainloop=lambda:None,withdraw=Mock())
+        controller=SimpleNamespace(zcode_path=FakeValue(''), show_capture_orb=Mock())
         native=SimpleNamespace(windll=SimpleNamespace(shcore=SimpleNamespace(SetProcessDpiAwareness=lambda *_:None),
             shell32=SimpleNamespace(SetCurrentProcessExplicitAppUserModelID=lambda *_:None)))
         with patch.object(sys,'argv',['app.py','--zcode-cli','fixture-cli']),\
@@ -686,6 +686,43 @@ class AppDiagnosticsTests(unittest.TestCase):
                  probe_backend=lambda **kwargs:self.fail('Opening GUI must not auto-probe'))}):
             app.main()
         self.assertEqual(controller.zcode_path.get(),'fixture-cli')
+        root.withdraw.assert_called_once_with()
+        controller.show_capture_orb.assert_called_once_with()
+
+    def test_orb_cdp_toggles_browser_recording_without_touching_page_selection(self):
+        picker=SimpleNamespace(capture_mode='web',_start_browser_recording=Mock(),_stop_browser_recording=Mock(),
+                               _sync_capture_orb=Mock())
+        app.PickerApp._toggle_orb_capture(picker)
+        picker._start_browser_recording.assert_called_once_with()
+        picker._stop_browser_recording.assert_not_called()
+        picker._browser_recorder=object()
+        app.PickerApp._toggle_orb_capture(picker)
+        picker._start_browser_recording.assert_called_once_with()
+        picker._stop_browser_recording.assert_called_once_with()
+
+    def test_auto_click_retains_draft_if_dom_was_removed_but_rejects_subframe(self):
+        picker = object.__new__(app.PickerApp)
+        picker.current_target = {'id': 'fixture-target'}
+        picker._workspace = Mock()
+        picker._workspace.return_value.save_capture.return_value = {'captureId': 'cap-fixture'}
+        picker.events = Mock()
+        picker.client = Mock()
+        card = {
+            'ephemeral': {'elementToken': 'fixture-element'},
+            'control': {'nameSource': 'jev-auto-capture', 'jev': {'trigger': 'left-click'}},
+            'validation': {'status': 'draft', 'runtimeValidation': 'unvalidated'},
+        }
+        picker.client.call.return_value = {'result': {'type': 'object', 'subtype': 'null', 'value': None}}
+        picker._save_binding(json.dumps(card), 1)
+        saved = picker._workspace.return_value.save_capture
+        self.assertEqual(saved.call_args.args[0]['validation']['runtimeValidation'], 'unvalidated')
+        self.assertNotIn('accessibleName', saved.call_args.args[0]['control'])
+
+        saved.reset_mock()
+        picker.client.call.return_value = {'result': {'type': 'boolean', 'value': False}}
+        with self.assertRaisesRegex(ValueError, '主页面'):
+            picker._save_binding(json.dumps(card), 2)
+        saved.assert_not_called()
 
     def test_handoff_requires_registered_index_and_session(self):
         cases = [
@@ -1443,6 +1480,10 @@ class AppDiagnosticsTests(unittest.TestCase):
         self.assertEqual(picker._capture_stop_ticket, 'current-ticket')
         picker._handle_cdp({'method': 'Page.frameNavigated', 'params': {
             'frame': {'id': 'root', 'url': 'https://example.test/results'}}})
+        self.assertEqual(workers, [])
+        self.assertTrue(picker.capture_enabled)
+        picker._handle_cdp({'method': 'Page.frameNavigated', 'params': {
+            'frame': {'id': 'root', 'url': 'https://other.test/results'}}})
         self.assertEqual(len(workers), 1)
         workers.pop(0)()
         picker._drain()

@@ -18,6 +18,7 @@ from control_forge.workspace import (LEARNING_ASPECTS, LIGHT_EXPLORATION_PLAN, L
                        PLAN_AND_RUN, VISIBLE_PLAN_FORMAT, WorkspaceError, atomic_write, light_exploration_prompt,
                        page_identity, page_note_for_bundle, safe_url, sanitize_text)
 from control_forge.browser.cdp_client import validate_endpoint
+from control_forge.session_learning import SESSION_KIND, validate_session_bundle
 from control_forge.zcode.zcode_runner import resolve_command
 from control_forge.zcode.desktop_bridge import DesktopBridge, DesktopBridgeError, normalize_model_selection
 
@@ -229,6 +230,17 @@ class _HandoffFiles:
             raise HandoffError('页面任务文件不存在或来源不一致。')
         payload = json.loads(path.read_text(encoding='utf-8'))
         captures = payload.get('captures')
+        if payload.get('kind') == SESSION_KIND:
+            if (not isinstance(captures, list) or not captures
+                    or payload.get('captureCount') != len(captures) or payload.get('bundleId') != bundle.get('bundleId')):
+                raise HandoffError('采集会话包的控件数量或编号不一致。')
+            try:
+                validate_session_bundle(payload, transport)
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                raise HandoffError('采集会话包无效：' + str(error)) from error
+            identity = {key:value for key,value in payload.items() if key != 'bundleId'}
+            return self._bundle_identity(bundle, task, path, payload, identity, 'learn-and-verify',
+                                         modelSelection, discovery_path, transport, project_ref)
         if (payload.get('kind') != 'annotated-controls-page-bundle' or not captures
                 or not isinstance(captures, list) or payload.get('captureCount') != len(captures)
                 or payload.get('bundleId') != bundle.get('bundleId')):
@@ -318,6 +330,11 @@ class _HandoffFiles:
             identity['connection'] = ({key: connection.get(key) for key in
                                       ('endpoint', 'targetId', 'page', 'initialUrlSha256')}
                                      if isinstance(connection, dict) else None)
+        return self._bundle_identity(bundle, task, path, payload, identity, intent,
+                                     modelSelection, discovery_path, transport, project_ref)
+
+    def _bundle_identity(self, bundle, task, path, payload, identity, intent,
+                         modelSelection, discovery_path, transport, project_ref):
         selection = normalize_model_selection(modelSelection)
         if selection is not None:
             identity['modelSelection'] = selection
@@ -663,7 +680,9 @@ class ZCodeHandoff(_HandoffFiles):
             directory.mkdir()
             state_path = directory / 'state.json'
             page = payload.get('page') or {}
-            title = sanitize_text(f'CDP · {page.get("title") or page.get("path") or "本页"} · {payload["captureCount"]} 个控件', 100)
+            recorded = payload.get('kind') == SESSION_KIND
+            title_prefix = 'JEV 会话' if recorded else 'CDP'
+            title = sanitize_text(f'{title_prefix} · {page.get("title") or page.get("path") or "本页"} · {payload["captureCount"]} 个控件', 100)
             intent = (payload.get('taskIntent') or {}).get('mode', 'context-only')
             if context is None:
                 context = directory / 'context.md'
@@ -674,7 +693,11 @@ class ZCodeHandoff(_HandoffFiles):
             plan = task_intent.get('learningPlan')
             plan_format = task_intent.get('planFormat')
             compact = intent == 'learn-and-verify' and plan in _COMPACT_LEARNING_PLANS
-            if compact:
+            if recorded:
+                prompt = (f'请学习并实际验证这次完整的 JEV 采集会话。先读“{context}”及“{bundle_path}”。'
+                          '按发生时刻关联操作和控件卡，公开列计划后直接验证只读流程，'
+                          '交付可复测的技能与验证记录。')
+            elif compact:
                 prompt = _compact_learning_prompt(payload['captureCount'], bundle_path.with_name('learning-input.json'),
                                                   plan, task_intent.get('executionMode'), plan_format)
             elif intent == 'learn-and-verify':
@@ -688,7 +711,7 @@ class ZCodeHandoff(_HandoffFiles):
                           f'读取绝对路径“{context}”，简短确认收到后等待我补充。')
             if len(prompt) > 3100:
                 raise HandoffError('上下文路径过长，无法形成可辨认的有界首条消息，请使用较短的资料目录。')
-            if not compact or plan not in LIGHT_EXPLORATION_PLANS:
+            if not recorded and (not compact or plan not in LIGHT_EXPLORATION_PLANS):
                 prompt += '\n\n' + _visible_controls_summary(payload, 3500 - len(prompt) - 2,
                                                               include_annotations=not compact)
             state = {'schemaVersion': 1, 'requestId': request_id, 'bundleId': payload['bundleId'],
@@ -795,6 +818,14 @@ class ZCodeHandoff(_HandoffFiles):
                 outcome = rows[0].get('status')
                 if outcome == 'completed':
                     state.update(nativeCompleted=True, nativeTerminal=True, nativeOutcome='completed')
+                    if recorded and not state['uiOpened']:
+                        # The desktop can acknowledge the first input before its session
+                        # becomes navigable. Retry opening that same session only.
+                        try:
+                            opened = self.bridge.open_session(state['sessionId'])
+                            state['uiOpened'] = isinstance(opened, dict) and opened.get('status') == 'opened'
+                        except DesktopBridgeError:
+                            pass
                     try:
                         state['responseSummary'], plan_seen = self._native_reply(state['sessionId'], prompt,
                                                                                inspect_plan=pending_plan)

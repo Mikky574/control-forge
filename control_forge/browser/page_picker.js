@@ -1,8 +1,8 @@
-/* Main-frame-only CDP control picker. No business click/fill is performed. */
+/* CDP control picker. No business click/fill is performed. */
 (() => {
   'use strict';
-  if (window !== window.top) return;
-  const VERSION = '1.1.5';
+  if (window !== window.top && window.__CDP_PICKER_FRAME__ !== true) return;
+  const VERSION = '1.1.10';
   if (window.__cdpControlPicker && window.__cdpControlPicker.state) {
     try {
       if (window.__cdpControlPicker.state().version === VERSION) {
@@ -13,7 +13,12 @@
     } catch (_) { /* Replace only this tool's prior instance. */ }
   }
 
-  const ACTIONABLE = 'button,a[href],input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="switch"],[contenteditable="true"]';
+  const MENU_ROLES = ['menuitem', 'menuitemcheckbox', 'menuitemradio'];
+  const ACTIONABLE = [
+    'button', 'a[href]', 'input', 'textarea', 'select', '[contenteditable="true"]',
+    ...['button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'switch', 'tab',
+      'option', 'gridcell', ...MENU_ROLES].map(role => `[role="${role}"]`),
+  ].join(',');
   const ATTRS = ['id', 'type', 'name', 'role', 'aria-label', 'aria-labelledby', 'data-testid', 'data-test-id', 'data-test', 'data-qa', 'data-action', 'data-field', 'data-col'];
   const BUSINESS_ATTRS = ['data-order-id', 'data-record-id', 'data-row-id', 'data-item-id', 'data-key'];
   const SAFE_ATTRS = [...ATTRS, ...BUSINESS_ATTRS];
@@ -25,6 +30,8 @@
   let jevRules = { ignoreSelectors: [], customRules: [] };
   const jevRecent = new WeakMap();
   const jevInputTimers = new WeakMap();
+  const enteredParameters = new WeakSet();
+  let lastParameter = null;
   let bannerDismissed = false;
   let host = null;
   let shadow = null;
@@ -39,6 +46,9 @@
   let highlightTimer = null;
   let readyPending = false;
   let updatePending = false;
+  let altRightGesture = false;
+  let rightGestureTimer = null;
+  let hoverHighlight = true;
 
   function compact(value, max = 160) {
     return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -103,6 +113,21 @@
     }
     return text;
   }
+  const WRITE_LABEL = /(?:删除|清空|移除|注销|支付|下单|付款|转账|提交订单|发布|归档|解绑|审批通过|保存修改|\bdelete\b|\bremove\b|\bdestroy\b|\bpay\b|\bcheckout\b|\bpurchase\b|\bpublish\b|\barchive\b|\bunlink\b)/i;
+  const WRITE_PATH = /(?:^|\/)(?:delete|remove|destroy|pay|checkout|purchase|publish|archive|unlink)\/?$/i;
+  const CONFIRM_LABEL = /^(?:提交|确定|确认|保存|submit|confirm|save)$/i;
+
+  function searchSuggestion(element) {
+    const option = element.closest('[role="option"]');
+    const list = option?.closest('[role="listbox"]');
+    if (!list) return false;
+    if (list.closest('search,[role="search"]') ||
+        list.closest('form')?.querySelector('input[type="search"],[role="searchbox"]')) return true;
+    if (!list.id) return false;
+    return Array.from(document.querySelectorAll('input[type="search"],[role="searchbox"]')).some(input =>
+      ['aria-controls', 'aria-owns'].some(attribute => (input.getAttribute(attribute) || '').split(/\s+/).includes(list.id)));
+  }
+
   const JEV_BUILTIN_RULES = [
     {
       kind: 'password_input',
@@ -118,7 +143,7 @@
       risk: 'write_guard',
       purpose: '疑似修改或删除真实业务记录（请人工确认范围并在隔离环境测试）',
       expectedResult: '需人工确认是否允许执行写操作',
-      test: (el, info) => /(?:删除|清空|移除|注销|支付|下单|付款|转账|提交订单|\bdelete\b|\bremove\b|\bdestroy\b|\bpay\b|\bcheckout\b|\bpurchase\b)/i.test(info.haystack),
+      test: (el, info) => info.writeEvidence.length > 0,
     },
     {
       kind: 'search_input',
@@ -130,12 +155,21 @@
     },
     {
       kind: 'submit_action',
-      label: '提交/查询按钮',
+      label: '查询按钮',
       risk: 'readonly',
-      purpose: '提交当前查询或表单并加载结果',
-      expectedResult: '触发查询请求或页面结果更新',
-      test: (el, info) => (info.tag === 'button' || info.role === 'button' || (info.tag === 'input' && info.type === 'submit')) &&
-        (info.type === 'submit' || /(?:搜索|查询|检索|提交|确定|查找|\bsearch\b|\bsubmit\b|\bgo\b)/i.test(info.haystack)),
+      purpose: '提交查询条件并请求结果',
+      expectedResult: '页面返回与查询条件一致的结果',
+      test: (el, info) => info.isButton && (/^(?:搜索|查询|检索|查找|search\b|query\b)/i.test(info.actionLabel) ||
+        (info.isSubmit && Boolean(info.form?.closest('[role="search"]')))),
+    },
+    {
+      kind: 'submit_action',
+      ruleId: 'unconfirmed_submit',
+      label: '表单提交 · 待核验',
+      risk: 'write_guard',
+      purpose: '提交表单或确认操作，业务影响待核验',
+      expectedResult: '',
+      test: (el, info) => info.isButton && (info.isSubmit || CONFIRM_LABEL.test(info.actionLabel)),
     },
     {
       kind: 'pagination',
@@ -156,12 +190,70 @@
       test: (el, info) => el.hasAttribute('download') || /\.(?:pdf|csv|xlsx?|zip|tar|gz|docx?)(?:[?#]|$)/i.test(info.href) || /(?:下载|导出|\bdownload\b|\bexport\b)/i.test(info.haystack),
     },
     {
+      kind: 'search_suggestion',
+      label: '搜索建议',
+      risk: 'readonly',
+      purpose: '选中搜索建议，具体跳转或填充行为待验证',
+      expectedResult: '使用所选建议继续查询或打开对应结果',
+      test: (el) => searchSuggestion(el),
+    },
+    {
+      kind: 'menu_open',
+      label: '菜单入口',
+      risk: 'readonly',
+      purpose: '展开菜单查看可用命令',
+      expectedResult: '显示与此入口关联的菜单',
+      test: (el, info) => MENU_ROLES.includes(info.role) &&
+        (Boolean(el.closest('[role="menubar"]')) || ['menu', 'true'].includes(el.getAttribute('aria-haspopup'))),
+    },
+    {
+      kind: 'menu_action',
+      label: '菜单项 · 待核验',
+      risk: 'unknown',
+      purpose: '选中菜单命令，业务影响待核验',
+      expectedResult: '',
+      test: (el, info) => MENU_ROLES.includes(info.role),
+    },
+    {
+      kind: 'view_zoom',
+      label: '视图缩放',
+      risk: 'readonly',
+      purpose: '调整当前视图的显示比例',
+      expectedResult: '视图按指定比例显示',
+      test: (el, info) => (info.isTextInput || info.role === 'combobox') &&
+        /^(?:缩放比例|zoom level|组合框名称为[:：]\s*缩放)(?:$|[。,.，])/i.test(info.label),
+    },
+    {
+      kind: 'tab_select',
+      label: '标签切换',
+      risk: 'readonly',
+      purpose: '切换标签以查看对应内容',
+      expectedResult: '所选标签变为活动状态',
+      test: (el, info) => info.role === 'tab',
+    },
+    {
+      kind: 'grid_cell',
+      label: '网格单元格 · 待核验',
+      risk: 'unknown',
+      purpose: '选中一个有 DOM 标识的单元格，读写行为待核验',
+      expectedResult: '',
+      test: (el, info) => info.role === 'gridcell',
+    },
+    {
+      kind: 'select_option',
+      label: '列表选项 · 待核验',
+      risk: 'unknown',
+      purpose: '选择列表中的候选项，后续行为待核验',
+      expectedResult: '',
+      test: (el, info) => info.role === 'option',
+    },
+    {
       kind: 'filter_control',
       label: '筛选/排序',
       risk: 'readonly',
       purpose: '切换筛选、排序或分类条件',
       expectedResult: '列表按所选条件刷新结果',
-      test: (el, info) => info.tag === 'select' || ['combobox', 'listbox', 'tab', 'checkbox', 'radio', 'switch'].includes(info.role) ||
+      test: (el, info) => info.tag === 'select' || ['combobox', 'listbox', 'checkbox', 'radio', 'switch'].includes(info.role) ||
         /(?:筛选|排序|过滤|分类|\bfilter\b|\bsort\b)/i.test(info.haystack),
     },
     {
@@ -183,10 +275,10 @@
     {
       kind: 'button_action',
       label: '交互按钮',
-      risk: 'readonly',
-      purpose: '点击触发页面交互动作',
-      expectedResult: '页面状态或内容按预期变化',
-      test: (el, info) => info.tag === 'button' || info.role === 'button',
+      risk: 'unknown',
+      purpose: '控件可交互，具体用途待核验',
+      expectedResult: '',
+      test: (el, info) => info.isButton,
     },
   ];
   function jevClassify(element, trigger = 'inspect') {
@@ -204,37 +296,71 @@
       (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'file', 'image'].includes(type)));
     const inputMeta = [nameAttr, idAttr, placeholder, label, element.closest('[role="search"]') ? 'search' : ''].filter(Boolean).join(' ');
     const haystack = [label, text, placeholder, nameAttr, idAttr, dataAction].filter(Boolean).join(' ');
-    const info = { tag, type, role, label, text, placeholder, nameAttr, idAttr, href, isTextInput, inputMeta, haystack };
+    const isButton = tag === 'button' || role === 'button';
+    const isAction = isButton || tag === 'a' || role === 'link' || MENU_ROLES.includes(role);
+    const form = element.form || null;
+    const isSubmit = Boolean(form && ['button', 'input'].includes(tag) && ['submit', 'image'].includes(element.type));
+    const actionLabel = label || text || ((tag === 'input' && isButton) ? compact(element.getAttribute('value'), 120) : '');
+    const actionText = [actionLabel, dataAction].join(' ').trim();
+    const formMethod = isSubmit ? (element.getAttribute('formmethod') || form.method).toLowerCase() : '';
+    const destination = isSubmit ? element.getAttribute('formaction') || form.getAttribute('action') : href;
+    const writeEvidence = [];
+    if (isAction && WRITE_LABEL.test(actionText)) writeEvidence.push('action-label');
+    if (isAction && destination) {
+      try {
+        if (WRITE_PATH.test(new URL(destination, document.baseURI).pathname)) writeEvidence.push('action-path');
+      } catch (_) { /* An invalid destination is no evidence of an action. */ }
+    }
+    if (isButton && CONFIRM_LABEL.test(actionLabel)) {
+      const dialog = element.closest('dialog,[role="dialog"],[role="alertdialog"]');
+      const heading = dialog && (labelHint(dialog, 120) || compact(dialog.querySelector('h1,h2,h3,[role="heading"]')?.textContent, 120));
+      if (heading && WRITE_LABEL.test(heading)) writeEvidence.push('confirmation-heading');
+    }
+    const info = { tag, type, role, label, text, placeholder, nameAttr, idAttr, href, isTextInput, inputMeta, haystack,
+      isButton, form, isSubmit, actionLabel, writeEvidence };
+    const rule = JEV_BUILTIN_RULES.find(candidate => candidate.test(element, info));
+    const queryPost = rule?.kind === 'submit_action' && rule.risk === 'readonly' && formMethod === 'post';
+    if (queryPost) {
+      return {
+        kind: 'submit_action', label: '查询（POST） · 待核验', risk: 'unknown',
+        purpose: '控件文案指向查询，但表单使用 POST，业务影响待核验',
+        expectedResult: '', matchedRule: 'builtin:search_post_conflict',
+        evidence: ['search-intent', 'form-post'], reviewRequired: true, trigger,
+      };
+    }
+    const protectedRule = rule?.risk === 'sensitive' || rule?.kind === 'dangerous_write';
 
-    for (const custom of (jevRules.customRules || [])) {
+    for (const custom of (protectedRule ? [] : jevRules.customRules)) {
       try {
         const m = custom.match || {};
         if (m.tag && m.tag.toLowerCase() !== tag) continue;
         if (m.selector && !element.matches(m.selector)) continue;
         if (m.textRegex && !new RegExp(m.textRegex, 'i').test(haystack)) continue;
+        const riskySubmit = rule?.risk === 'write_guard' || (isSubmit && rule?.kind !== 'submit_action');
         return {
           kind: String(custom.kind || 'custom_rule'),
           label: compact(custom.label || custom.kind || '自定义规则', 40),
-          risk: custom.risk === 'write_guard' ? 'write_guard' : (custom.risk || 'readonly'),
+          risk: riskySubmit ? 'write_guard' : (custom.risk || 'unknown'),
           purpose: compact(custom.purpose || '按自定义规则识别的控件', 240),
           expectedResult: compact(custom.expectedResult || '', 200),
           matchedRule: 'custom:' + (custom.kind || 'rule'),
+          reviewRequired: true,
           trigger,
         };
       } catch (_) { /* Ignore malformed custom rule. */ }
     }
-    for (const rule of JEV_BUILTIN_RULES) {
-      if (rule.test(element, info)) {
-        return {
-          kind: rule.kind,
-          label: rule.label,
-          risk: rule.risk,
-          purpose: rule.purpose,
-          expectedResult: rule.expectedResult,
-          matchedRule: 'builtin:' + rule.kind,
-          trigger,
-        };
-      }
+    if (rule) {
+      return {
+        kind: rule.kind,
+        label: rule.label,
+        risk: rule.risk,
+        purpose: rule.purpose,
+        expectedResult: rule.expectedResult,
+        matchedRule: 'builtin:' + (rule.ruleId || rule.kind),
+        ...(writeEvidence.length ? { evidence: writeEvidence } : {}),
+        reviewRequired: ['unknown', 'write_guard', 'sensitive'].includes(rule.risk),
+        trigger,
+      };
     }
     return {
       kind: 'content_region',
@@ -243,6 +369,7 @@
       purpose: '读取页面展示的业务内容或结果区域',
       expectedResult: '可稳定读回当前业务结果文本',
       matchedRule: 'builtin:content_region',
+      reviewRequired: true,
       trigger,
     };
   }
@@ -272,8 +399,8 @@
     } catch (_) {}
     if (enabled) {
       notify(jevCapture
-        ? 'JEV 交互捕捉已开启：左键点击与输入将自动分类记录，右键随时可打开说明弹窗。'
-        : 'JEV 交互捕捉已关闭：回到仅右键标注模式。', 4000);
+        ? 'JEV 已开启：左键自动匹配控件，Alt＋右键可补充标注。'
+        : 'JEV 已关闭：仍可用 Alt＋右键标注。', 4000);
     }
     return state();
   }
@@ -295,7 +422,7 @@
     if (tag === 'select') return element.multiple ? 'listbox' : 'combobox';
     if (tag === 'input') {
       const type = (element.getAttribute('type') || 'text').toLowerCase();
-      return ({ button: 'button', submit: 'button', reset: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox' })[type] || 'textbox';
+      return ({ button: 'button', submit: 'button', reset: 'button', image: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox' })[type] || 'textbox';
     }
     return element.isContentEditable ? 'textbox' : '';
   }
@@ -438,8 +565,8 @@
           node('small', {}, 'Alt+滚轮↑ 选外层，↓ 选内层；也可用 Alt+↑ / ↓'))),
       node('div', { class: 'banner', hidden: '' },
         node('div', { class: 'grip', title: '拖动提示' }, node('strong', {}, '控件采集模式'),
-          node('small', {}, '绿框就是右键目标 · Alt+滚轮选内外层')),
-        node('button', { type: 'button', 'data-ui': 'jev-toggle', 'aria-pressed': 'false', title: '开启后左键点击和输入自动按规则捕捉，右键仍可呼出说明' }, '交互捕捉：关'),
+          node('small', {}, 'Alt＋右键标注 · Alt＋滚轮选内外层')),
+        node('button', { type: 'button', 'data-ui': 'jev-toggle', 'aria-pressed': 'false', title: '左键自动匹配；Alt＋右键补充标注' }, '交互捕捉：关'),
         node('button', { type: 'button', 'data-ui': 'dismiss', 'aria-label': '隐藏提示，继续采集', title: '隐藏提示，继续采集' }, '隐藏'),
         node('button', { type: 'button', class: 'dismiss', 'data-ui': 'stop', 'aria-label': '停止采集', title: '停止采集，恢复网页右键' }, '×')),
       node('dialog', { class: 'panel', 'aria-label': '记录控件用途' },
@@ -526,7 +653,7 @@
   }
   function paint(element) {
     if (!ui) return;
-    if (!element || !element.isConnected) {
+    if ((!hoverHighlight && !highlighted) || !element || !element.isConnected) {
       ui.outline.hidden = true;
       ui.targetLabel.hidden = true;
       if (ui.visuals.hasAttribute('popover') && ui.visuals.matches(':popover-open')) ui.visuals.hidePopover();
@@ -543,7 +670,7 @@
     if (!ui.targetLabel.hidden) {
       const id = element.id ? `#${compact(element.id, 60)}` : '';
       const role = domRole(element);
-      ui.targetTitle.textContent = `右键采集：${element.tagName.toLowerCase()}${id}${role ? ` [${role}]` : ''} · 第 ${hovered.index + 1}/${hovered.chain.length} 层`;
+    ui.targetTitle.textContent = `Alt＋右键：${element.tagName.toLowerCase()}${id}${role ? ` [${role}]` : ''} · 第 ${hovered.index + 1}/${hovered.chain.length} 层`;
       const label = ui.targetLabel.getBoundingClientRect();
       const left = Math.max(8, Math.min(rect.left, innerWidth - label.width - 8));
       let top = rect.top - label.height - 7;
@@ -668,6 +795,10 @@
       element.getRootNode() === document && !element.shadowRoot && !element.tagName.includes('-') &&
       !element.closest('iframe,frame,canvas,object,embed');
   }
+  function eventInCaptureView(event) {
+    return window.__CDP_PICKER_BROWSER_EVENTS__ !== true ||
+      (event.isTrusted && document.visibilityState === 'visible');
+  }
   function updateHover(clicked) {
     if (!ordinaryElement(clicked)) { hovered = null; return; }
     if (hovered?.clicked === clicked && hovered.element.isConnected &&
@@ -682,7 +813,7 @@
     hovered = {clicked, chain, index, element: chain[index]};
   }
   function onPointerMove(event) {
-    if (!enabled || selected || event.buttons) return;
+    if (!enabled || selected || event.buttons || !eventInCaptureView(event)) return;
     clearTimeout(highlightTimer);
     highlighted = null;
     if (ownEvent(event)) { hovered = null; pointer = null; paint(null); return; }
@@ -710,7 +841,13 @@
     if (event.altKey && event.deltaY && !ownEvent(event)) changeLayer(event.deltaY < 0 ? 1 : -1, event);
   }
   function blockRightMouse(event) {
-    if (!enabled || ownEvent(event) || event.button !== 2) return;
+    if (!enabled || ownEvent(event) || event.button !== 2 || !eventInCaptureView(event)) return;
+    if (event.type === 'pointerdown' || (event.type === 'mousedown' && !altRightGesture)) {
+      clearTimeout(rightGestureTimer);
+      altRightGesture = event.altKey;
+      pendingPick = null;
+    }
+    if (!altRightGesture) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     // Keep the original target before page right-button handlers can redraw it.
@@ -725,6 +862,10 @@
       // Finish dispatching the release before a modal changes the hit target.
       setTimeout(() => { if (enabled && !selected) commitPick(); }, 0);
     }
+    if (event.type === 'pointerup' || event.type === 'mouseup') {
+      clearTimeout(rightGestureTimer);
+      rightGestureTimer = setTimeout(() => { altRightGesture = false; }, 350);
+    }
   }
   function commitPick() {
     if (!pendingPick) return;
@@ -737,9 +878,9 @@
     const clicked = path.find(item => item instanceof Element);
     if (!clicked) return;
     if (path.some(item => item instanceof ShadowRoot) || clicked.getRootNode() !== document || clicked.shadowRoot || clicked.tagName.includes('-')) {
-      notify('此目标涉及 Shadow DOM / Web 组件边界，首版请改选普通主页面控件。'); return;
+      notify('此目标涉及 Shadow DOM 或 Web 组件边界，请改选普通 DOM 控件。'); return;
     }
-    if (clicked.closest('iframe,frame,canvas,object,embed')) { notify('首版暂不采集 iframe、canvas 或嵌入内容内部的控件。'); return; }
+    if (clicked.closest('iframe,frame,canvas,object,embed')) { notify('请在 iframe 载入后直接指向其中的 DOM 控件。Canvas 绘制内容没有独立 DOM 位置。'); return; }
     updateHover(clicked);
     const element = hovered?.element;
     if (!element) return;
@@ -748,10 +889,10 @@
     if (!defer) commitPick();
   }
   function onContextMenu(event) {
-    if (!enabled || ownEvent(event)) return;
+    if (!enabled || ownEvent(event) || event.button !== 2 || !(event.altKey || altRightGesture) || !eventInCaptureView(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!selected && !pendingPick) pickEvent(event);
+    if (!altRightGesture && !selected && !pendingPick) pickEvent(event);
   }
   function jevIgnored(element) {
     for (const sel of (jevRules.ignoreSelectors || [])) {
@@ -764,11 +905,15 @@
     if (shouldBlockSensitive(element)) { notify('JEV 已自动跳过密码或敏感输入控件。', 3000); return; }
     const now = Date.now();
     const prev = jevRecent.get(element);
-    if (prev && prev.trigger === trigger && now - prev.ts < 1200 && prev.sample === (extra.sample || '')) return;
+    const individualClick = window.__CDP_PICKER_BROWSER_EVENTS__ === true && trigger === 'left-click';
+    if (!individualClick && prev && prev.trigger === trigger && now - prev.ts < 1200 && prev.sample === (extra.sample || '')) return;
     jevRecent.set(element, { trigger, ts: now, sample: extra.sample || '' });
 
     const jev = { ...jevClassify(element, trigger), ...extra };
     const candidates = selectorCandidates(element);
+    jev.locatorStatus = candidates.some(candidate => candidate.matchCount === 1 && candidate.reason !== 'tag-only')
+      ? 'unique-in-document' : 'needs-review';
+    if (jev.locatorStatus === 'needs-review') jev.reviewRequired = true;
     const elSummary = summary(element);
     const rawName = elSummary.labelHint || elSummary.text || compact(element.getAttribute('placeholder'), 60) || jev.label;
     const name = compact(rawName, 120) || elSummary.tagName;
@@ -796,24 +941,26 @@
         jev,
       },
       annotation: { name, description: desc, expectedResult: jev.expectedResult || '' },
-      validation: { status: 'draft', runtimeValidation: 'unvalidated', capturedAt: new Date().toISOString(), uniqueCandidateCount: candidates.filter(candidate => candidate.matchCount === 1).length, note: '由 JEV 交互捕捉按本地规则生成草稿，右键可随时编辑说明。' },
+      validation: { status: 'draft', runtimeValidation: 'unvalidated', capturedAt: new Date().toISOString(), uniqueCandidateCount: candidates.filter(candidate => candidate.matchCount === 1).length, note: 'JEV 记录了用户的交互；控件用途、跨刷新定位和业务结果尚未验证。' },
       ephemeral: { elementToken: remember(element) },
     };
     if (typeof window.__cdpControlPickerSave === 'function') {
       try {
         window.__cdpControlPickerSave(JSON.stringify(card));
-        notify(`JEV 已捕捉 [${jev.label}]：${name}（右键可补充说明）`, 3200);
+        if (!bannerDismissed) notify(`JEV 匹配 [${jev.label}]：${name}（Alt＋右键可补充说明）`, 3200);
       } catch (_) {}
     }
   }
   function onJevLeftClick(event) {
-    if (!enabled || !jevCapture || selected || ownEvent(event) || event.button !== 0) return;
+    if (!enabled || !jevCapture || selected || ownEvent(event) || !event.isTrusted || event.button !== 0 ||
+        event.detail === 0 || !eventInCaptureView(event)) return;
     const path = event.composedPath();
     if (path.some(item => item instanceof ShadowRoot)) return;
     const clicked = path.find(item => item instanceof Element);
     if (!clicked || !ordinaryElement(clicked)) return;
-    const target = clicked.closest(ACTIONABLE);
-    if (!target || !ordinaryElement(target)) return;
+    const target = clicked.closest(ACTIONABLE) || (window.__CDP_PICKER_BROWSER_EVENTS__ === true ? clicked : null);
+    if (!target || target === document.body || target === document.documentElement || !ordinaryElement(target)) return;
+    if (target.matches(':disabled') || target.closest('[aria-disabled="true"]')) return;
     jevAutoSave(target, clicked, 'left-click');
   }
   function flushJevInput(element, trigger = 'input') {
@@ -826,9 +973,20 @@
     jevAutoSave(element, element, trigger, { sample, submittedWithEnter: trigger === 'input+enter' });
   }
   function onJevInput(event) {
-    if (!enabled || !jevCapture || selected || ownEvent(event)) return;
+    if (!enabled || !jevCapture || selected || ownEvent(event) || !eventInCaptureView(event)) return;
     const el = event.target;
     if (!(el instanceof Element) || !ordinaryElement(el) || !isFormValue(el)) return;
+    if (window.__CDP_PICKER_RECORD_INPUT_INTENT__ === true) {
+      if (event.isTrusted && !isSensitive(el) && !enteredParameters.has(el)) {
+        enteredParameters.add(el);
+        const key = el.id || el.getAttribute('name');
+        const now = Date.now();
+        if (key && lastParameter?.key === key && now - lastParameter.at < 1000) return;
+        lastParameter = {key, at:now};
+        jevAutoSave(el, el, 'parameter-input');
+      }
+      return;
+    }
     if (shouldBlockSensitive(el)) return;
     const prev = jevInputTimers.get(el);
     if (prev) clearTimeout(prev);
@@ -837,10 +995,11 @@
   function onJevBlur(event) {
     if (!enabled || !jevCapture || selected || ownEvent(event)) return;
     const el = event.target;
+    if (el instanceof Element) enteredParameters.delete(el);
     if (el instanceof Element && jevInputTimers.has(el)) flushJevInput(el, 'input');
   }
   function onKeyDown(event) {
-    if (enabled && jevCapture && !selected && !ownEvent(event) && event.key === 'Enter' && !event.isComposing) {
+    if (!window.__CDP_PICKER_JEV_CLICKS_ONLY__ && enabled && jevCapture && !selected && !ownEvent(event) && event.key === 'Enter' && !event.isComposing) {
       const el = event.target;
       if (el instanceof Element && ordinaryElement(el) && isFormValue(el) && !shouldBlockSensitive(el)) {
         flushJevInput(el, 'input+enter');
@@ -864,11 +1023,12 @@
     if (window.__CDP_PICKER_AUTO_ENABLE__ === true) {
       jevCapture = window.__CDP_PICKER_AUTO_JEV__ === true;
       blockSensitive = window.__CDP_PICKER_BLOCK_SENSITIVE__ !== false;
+      hoverHighlight = window.__CDP_PICKER_HOVER_HIGHLIGHT__ !== false;
       setJevRules(window.__CDP_PICKER_JEV_RULES__ || {});
     }
     if (enabled) { createUI(); updateJevBannerButton(); return state(); }
     enabled = true;
-    bannerDismissed = false;
+    bannerDismissed = window.__CDP_PICKER_HIDE_BANNER__ === true;
     for (const name of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'auxclick']) listen(window, name, blockRightMouse, { capture: true, passive: false });
     listen(window, 'pointermove', onPointerMove, {capture: true, passive: true});
     listen(window, 'wheel', onWheel, {capture: true, passive: false});
@@ -876,19 +1036,23 @@
     listen(window, 'blur', clearHover);
     listen(window, 'contextmenu', onContextMenu, { capture: true, passive: false });
     listen(window, 'click', onJevLeftClick, { capture: true, passive: true });
-    listen(document, 'input', onJevInput, { capture: true, passive: true });
-    listen(document, 'blur', onJevBlur, { capture: true, passive: true });
+    if (!window.__CDP_PICKER_JEV_CLICKS_ONLY__ || window.__CDP_PICKER_RECORD_INPUT_INTENT__ === true) {
+      listen(document, 'input', onJevInput, { capture: true, passive: true });
+      listen(document, 'blur', onJevBlur, { capture: true, passive: true });
+    }
     listen(window, 'keydown', onKeyDown, true);
     listen(window, 'scroll', updatePosition, { capture: true, passive: true });
     listen(window, 'resize', resizeUI, { passive: true });
     createUI();
-    message = '采集已开启。绿框显示右键目标；Alt+滚轮或 Alt+上下键切换内外层。';
+    message = '采集已开启。Alt＋右键标注；Alt＋滚轮或 Alt＋上下键切换内外层。';
     return state();
   }
   function disable() {
     enabled = false;
     pointer = null;
     pendingPick = null;
+    altRightGesture = false;
+    clearTimeout(rightGestureTimer);
     closeForm();
     for (const remove of listeners.splice(0)) remove();
     if (readyPending) { document.removeEventListener('DOMContentLoaded', onReady); readyPending = false; }
@@ -949,9 +1113,14 @@
     return { ok: false, matchCount: bestCount, reason: bestCount > 1 ? 'multiple-matches' : 'no-unique-visible-match', message: '未找到符合类型的唯一可见控件；未选择 first/nth。' };
   }
   function state() {
-    return { version: VERSION, enabled, jevCapture, blockSensitive, bannerVisible: Boolean(ui && !ui.banner.hidden), formOpen: Boolean(selected && ui?.panel.open), hoverTarget: hovered ? {tagName: hovered.element.tagName.toLowerCase(), id: hovered.element.id || '', layer: hovered.index + 1, layerCount: hovered.chain.length} : null, support: 'ordinary-main-frame-only', limitations: ['iframe', 'shadow-dom', 'canvas', 'earlier-page-window-mouse-listeners'], message };
+    return { version: VERSION, enabled, jevCapture, blockSensitive, bannerVisible: Boolean(ui && !ui.banner.hidden), formOpen: Boolean(selected && ui?.panel.open), hoverTarget: hovered ? {tagName: hovered.element.tagName.toLowerCase(), id: hovered.element.id || '', layer: hovered.index + 1, layerCount: hovered.chain.length} : null, support: window.__CDP_PICKER_FRAME__ === true ? 'ordinary-iframe-dom' : 'ordinary-main-frame-only', limitations: ['shadow-dom', 'canvas', 'earlier-page-window-mouse-listeners'], message };
   }
-  const api = { enable, disable, highlight, state, setJevCapture, setJevRules, setSecurityPolicy, jevClassify };
+  const api = { enable, disable, highlight, state, setJevCapture, setJevRules, setSecurityPolicy, jevClassify,
+    setHoverHighlight(on) {
+      hoverHighlight = Boolean(on);
+      paint(hovered?.element);
+    },
+  };
   Object.defineProperty(api, '_resolveElement', { value: resolveElement, enumerable: false });
   Object.defineProperty(window, '__cdpControlPicker', { value: api, configurable: true });
   if (window.__CDP_PICKER_AUTO_ENABLE__ === true) enable();

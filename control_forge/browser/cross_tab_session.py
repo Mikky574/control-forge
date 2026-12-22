@@ -47,6 +47,7 @@ class CrossTabSession:
                 "targetId": root_target_id,
                 "url": root_url,
                 "title": root_title,
+                "startTitle": root_title,
                 "openerId": None,
                 "alive": True,
                 "pendingNavigation": False,
@@ -160,14 +161,54 @@ class CrossTabSession:
                 candidate = parent.get("openerId")
             return None
 
-    def record_capture(self, target_id: str, capture_id: str, *, jev_kind: str | None = None,
-                       trigger: str | None = None) -> None:
+    def record_navigation(self, target_id, url):
         with self._lock:
+            target = self.tracked_targets.get(target_id)
+            if target:
+                self.on_target_info_changed({'type':'page','targetId':target_id,'title':target['title'],'url':url})
+
+    def observe_tab(self, target_id, url, title="", opener_id=None):
+        """Admit an actual foreground tab or trusted gesture, including independent tabs."""
+        if not is_ordinary_http_url(url):
+            return
+        with self._lock:
+            entry = self.tracked_targets.get(target_id)
+            if entry is None:
+                self.tracked_targets[target_id] = {
+                    "targetId":target_id, "url":url, "title":title, "openerId":opener_id,
+                    "alive":True, "pendingNavigation":False, "attached":False,
+                }
+            else:
+                self.on_target_info_changed({"type":"page", "targetId":target_id, "url":url, "title":title})
+            if target_id != self.active_target_id:
+                reason = "popup-opened" if opener_id == self.active_target_id else "foreground-tab"
+                self._emit_follow(self.active_target_id,target_id,url,title,reason=reason)
+
+    def close_observed_tab(self, target_id):
+        """The next real foreground event determines the next active tab."""
+        with self._lock:
+            entry = self.tracked_targets.get(target_id)
+            if not entry or not entry["alive"]:
+                return
+            entry["alive"] = entry["attached"] = False
+            self.events.append({"ts":_utc_now(),"type":"tab-closed","targetId":target_id,"url":entry["url"]})
+
+    def record_capture(self, target_id: str, capture_id: str, *, jev_kind: str | None = None,
+                       trigger: str | None = None, occurred_at=None, url=None) -> None:
+        with self._lock:
+            when = _utc_now()
+            try:
+                parsed = datetime.fromisoformat(occurred_at)
+                if parsed.tzinfo and datetime.fromisoformat(self.created_at) <= parsed <= datetime.fromisoformat(when):
+                    when = parsed.astimezone(timezone.utc).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                pass
             self.events.append({
-                "ts": _utc_now(),
+                "ts": when,
                 "type": "capture-recorded",
                 "targetId": target_id,
                 "captureId": capture_id,
+                **({"url":url} if url else {}),
                 **({"jevKind": jev_kind} if jev_kind else {}),
                 **({"trigger": trigger} if trigger else {}),
             })
@@ -209,7 +250,7 @@ class CrossTabSession:
                 "activeTargetId": self.active_target_id,
                 "jevCapture": self.jev_capture,
                 "tabs": [dict(v) for v in self.tracked_targets.values()],
-                "events": list(self.events),
+                "events": sorted((dict(event) for event in self.events), key=lambda event:event['ts']),
             }
 
 

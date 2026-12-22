@@ -292,9 +292,9 @@ def page_note_for_bundle(note):
     return result
 
 
-def _bundle_capture(record, capture_id, identity):
+def _bundle_capture(record, capture_id, identity, *, allow_frames=False):
     snapshot = sanitize_capture(record)
-    if snapshot["control"].get("frameChain"):
+    if snapshot["control"].get("frameChain") and not allow_frames:
         raise WorkspaceError("页面合集不支持子 frame 控件：" + capture_id)
     for key in ("selectors", "locatorCandidates"):
         snapshot["control"][key] = [item for item in snapshot["control"].get(key, [])
