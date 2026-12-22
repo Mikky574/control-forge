@@ -1,8 +1,8 @@
 @echo off
 setlocal
 chcp 65001 >nul
-set "EXE_NAME=ControlForge-v1.1.0.exe"
-set "EXE_URL=https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0.exe"
+set "EXE_NAME=ControlForge-v1.1.1.exe"
+set "EXE_URL=https://github.com/Mikky574/control-forge/releases/download/v1.1.1/ControlForge-v1.1.1.exe"
 set "TARGET=%~dp0%EXE_NAME%"
 
 if exist "%TARGET%" (

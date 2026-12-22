@@ -2,7 +2,7 @@
 
 在自己已登录的 Chrome 里标注控件用途，交给 ZCode 在选中的页签做原生 CDP 探索。Alt＋右键手动标注，左键照常操作网页并自动记录 JEV 匹配草稿。Alt＋滚轮或 Alt＋↑/↓ 可切换手动标注的内外层。
 
-**当前正式版本为 v1.1.0。** 提供含便携 Chromium 的 Windows 整包与不含浏览器的 Windows 便携包，两者均包含 EXE、源码与技能。[更新说明](docs/releases/v1.1.0.md)
+**当前正式版本为 v1.1.1。** 提供含便携 Chromium 的 Windows 整包与不含浏览器的 Windows 便携包，两者均包含 EXE、源码与技能。[更新说明](docs/releases/v1.1.1.md)
 
 ## 仓库结构
 
@@ -17,9 +17,9 @@
 
 ## Windows x64 下载与初始化
 
-- [含浏览器整包](https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0-full-windows-x64.zip)：解压后直接打开 `ControlForge-v1.1.0.exe`。随包的便携 Chromium 可在系统未安装 Chrome 时使用。
-- [不含浏览器便携包](https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0-windows-x64.zip)：软件、完整源码、技能与连接桥齐全。有系统 Chrome 时即可使用；缺少浏览器可运行 `Prepare-Chrome.cmd` 从 Google 官方下载 Chrome for Testing。
-- [单独 EXE](https://github.com/Mikky574/control-forge/releases/download/v1.1.0/ControlForge-v1.1.0.exe)：已有环境时可单独更新程序。
+- [含浏览器整包](https://github.com/Mikky574/control-forge/releases/download/v1.1.1/ControlForge-v1.1.1-full-windows-x64.zip)：解压后直接打开 `ControlForge-v1.1.1.exe`。随包的便携 Chromium 可在系统未安装 Chrome 时使用。
+- [不含浏览器便携包](https://github.com/Mikky574/control-forge/releases/download/v1.1.1/ControlForge-v1.1.1-windows-x64.zip)：软件、完整源码、技能与连接桥齐全。有系统 Chrome 时即可使用；缺少浏览器可运行 `Prepare-Chrome.cmd` 从 Google 官方下载 Chrome for Testing。
+- [单独 EXE](https://github.com/Mikky574/control-forge/releases/download/v1.1.1/ControlForge-v1.1.1.exe)：已有环境时可单独更新程序。
 
 解压后可打开 `Deployment-Guide.html`，也可让 Agent 阅读同目录的 `SKILL.md` 帮助初始化。
 
@@ -81,7 +81,7 @@ python app.py --cli browser tabs
 {"id":1,"method":"browser.tabs","params":{}}
 ```
 
-无控制台的 Windows EXE 可以用 `ControlForge-v1.1.0.exe --picker-request request.json --output result.json` 执行同样的一次请求。回执含 `id` 和 `ok`，成功时返回 `result`，失败时返回 `error`。`browser.start` 在已有 CDP 的端口上会复用实例；切换到不同浏览器或资料目录时给它设置另一个空闲端口。具体窗口状态以回执为准。
+无控制台的 Windows EXE 可以用 `ControlForge-v1.1.1.exe --picker-request request.json --output result.json` 执行同样的一次请求。回执含 `id` 和 `ok`，成功时返回 `result`，失败时返回 `error`。`browser.start` 在已有 CDP 的端口上会复用实例；切换到不同浏览器或资料目录时给它设置另一个空闲端口。具体窗口状态以回执为准。
 
 ## 从采集验证到独立服务
 
