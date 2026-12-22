@@ -1,8 +1,8 @@
-# CDP控件采集器
+# ControlForge 控件采集器
 
 在自己已登录的 Chrome 里标注控件用途，交给 ZCode 在选中的页签做原生 CDP 探索。悬停时显示右键命中框，Alt+滚轮或 Alt+↑/↓ 选择内外层。控件每项一行，详情点“编辑”；发送状态持续保留。
 
-**当前正式版本为 v1.0.0。** 提供完整离线整合包、独立软件本体 EXE、独立 Chrome 浏览器包，以及轻量技能/源码包（内置各独立组件下载链接，支持 AI 按 `SKILL.md` 一键自初始化）。[更新说明](docs/releases/v1.0.0.md)
+**当前正式版本为 v1.0.0。** 提供含便携 Chromium 的 Windows 整包与不含浏览器的 Windows 便携包，两者均包含 EXE、源码与技能。[更新说明](docs/releases/v1.0.0.md)
 
 ## 仓库结构
 
@@ -15,18 +15,13 @@
 | `scripts/`、`docs/` | 构建辅助脚本和使用文档。[历史发行资料](docs/archive/releases/) |
 | `dist/`、`_build/`、`.local/` | 本机成品、构建缓存和源码运行时资料 |
 
-## 新环境一键初始化（推荐）
+## Windows x64 下载与初始化
 
-按你的网络与环境任选其一：
-- **开箱即用（离线整包）**：下载解压 `CDP-Control-Picker-v1.0.0-full-windows-x64.zip`（内置 Chrome + EXE + 源码 + 全套 Skills + ZCode 连接桥），直接双击 `CDP-Control-Picker-v1.0.0.exe`。
-- **轻量拉取（交给 AI 或双击 `.bat` 自初始化）**：下载解压不足 1 MB 的 `CDP-Control-Picker-v1.0.0-lite-kit.zip`：
-  - 可直接双击包内的 **`Download-Picker-EXE.bat`** 自动下载采集器本体 EXE，缺 Chrome 时双击 **`Download-Chrome.bat`** 自动下载并解压便携 Chrome；
-  - 或在 ZCode / Codex 等 Agent 中直接发一句（替换为实际解压路径）：
-    > 先读 `C:\CDP-Control-Picker\SKILL.md`，按当前新环境完成采集器初始化（按需运行 `Download-Picker-EXE.bat` / `Download-Chrome.bat`、核对 CDP 与 ZCode 连接状态并输出验收报告）。
-- **手动 3 步接入 ZCode**：
-  1. 若本机无 Chrome，可下载独立 `chrome-win64-158.0.8127.107.zip` 解压到 `optional-dependencies/chrome-win64/`，或双击 `Prepare-Chrome.cmd`。
-  2. 启动 `CDP-Control-Picker-v1.0.0.exe`（或进入 `source/` 运行 `python app.py`），进入「设置 → ZCode 桌面与模型」点 **「安装连接桥」**。
-  3. 切到 ZCode 按 **`Ctrl+K`** 打开命令中心执行一次 **「重新加载扩展」**，回到采集器点 **「连接并授权」** 与 **「刷新模型」**，最后点 **「保存并完成」**。
+- [含浏览器整包](https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-full-windows-x64.zip)：解压后直接打开 `ControlForge-v1.0.0.exe`。随包的便携 Chromium 可在系统未安装 Chrome 时使用。
+- [不含浏览器便携包](https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-windows-x64.zip)：软件、完整源码、技能与连接桥齐全。有系统 Chrome 时即可使用；缺少浏览器可运行 `Prepare-Chrome.cmd` 从 Google 官方下载 Chrome for Testing。
+- [单独 EXE](https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0.exe)：已有环境时可单独更新程序。
+
+解压后可打开 `Deployment-Guide.html`，也可让 Agent 阅读同目录的 `SKILL.md` 帮助初始化。
 
 ## 第一次怎样接入
 
@@ -86,7 +81,7 @@ python app.py --cli browser tabs
 {"id":1,"method":"browser.tabs","params":{}}
 ```
 
-无控制台的 Windows EXE 可以用 `CDP-Control-Picker.exe --picker-request request.json --output result.json` 执行同样的一次请求。回执含 `id` 和 `ok`，成功时返回 `result`，失败时返回 `error`。`browser.start` 在已有 CDP 的端口上会复用实例；切换到不同浏览器或资料目录时给它设置另一个空闲端口。具体窗口状态以回执为准。
+无控制台的 Windows EXE 可以用 `ControlForge-v1.0.0.exe --picker-request request.json --output result.json` 执行同样的一次请求。回执含 `id` 和 `ok`，成功时返回 `result`，失败时返回 `error`。`browser.start` 在已有 CDP 的端口上会复用实例；切换到不同浏览器或资料目录时给它设置另一个空闲端口。具体窗口状态以回执为准。
 
 ## 从采集验证到独立服务
 

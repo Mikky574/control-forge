@@ -9,10 +9,10 @@ description: 部署或迁移 Windows 控件采集器，准备专用 Chrome 和�
 
 ## 新环境自初始化标准步骤（AI 按序执行）
 
-1. **核对包与运行时**：确认 `CDP-Control-Picker*.exe`（或源码目录 `app.py`）、`Node`（用于 `observe-action.mjs` / `read-selected-tab.mjs`）与 `ZCode` 安装状态；若使用的是轻量包且当前目录缺少 EXE 本体，先运行同目录的 `Download-Picker-EXE.bat` 自动拉取主程序；随后对 EXE 运行 `--package-check <临时json>` 确认完整性。
+1. **核对包与运行时**：确认 `ControlForge*.exe`（或源码目录 `app.py`）、`Node`（用于 `observe-action.mjs` / `read-selected-tab.mjs`）与 `ZCode` 安装状态；若当前目录缺少 EXE 本体，按根目录 `SKILL.md` 选择完整便携包或下载独立 EXE；随后对 EXE 运行 `--package-check <临时json>` 确认完整性。
 2. **自动准备浏览器与 CDP**：
    - 先查本机是否已有可用 Chrome 或回环 CDP 端点（`--cli config show`）。
-   - 若新环境没有 Chrome，在目录运行 `Download-Chrome.bat`（直接下载发布页独立 Chrome 包并解压到 `optional-dependencies/chrome-win64/`）或运行 `Prepare-Chrome.cmd`（从 Google 官方源下载校验）。
+   - 若新环境没有 Chrome，使用已解压整包内的便携 Chromium，或运行 `Prepare-Chrome.cmd`（从 Google 官方源下载校验 Chrome for Testing）。
    - 若 `9222` 端口被占用，帮用户切换到空闲回环端口（如 `9223`）并保存。
 3. **接入 ZCode 原生桌面桥**：
    - 引导用户在采集器「设置 → ZCode 桌面与模型」点 **「安装连接桥」**；

@@ -21,25 +21,18 @@ description: CDP 控件采集器项目总入口技能。按当前任务自动路
 
 ## 目录速查与组件直链（v1.0.0）
 
-- **各独立发布包直链（供新环境按需下载）**：
-  - **完整离线整合包**（Chrome + EXE + 源码 + 全套 Skills + ZCode 桥）：
-    https://github.com/Mikky574/control-forge/releases/download/v1.0.0/CDP-Control-Picker-v1.0.0-full-windows-x64.zip
-  - **独立采集器软件本体 EXE**：
-    https://github.com/Mikky574/control-forge/releases/download/v1.0.0/CDP-Control-Picker-v1.0.0.exe
-  - **独立 Chrome 浏览器包**（Windows x64 Chrome for Testing Stable `158.0.8127.107`，解压到 `optional-dependencies/chrome-win64/`）：
-    https://github.com/Mikky574/control-forge/releases/download/v1.0.0/chrome-win64-158.0.8127.107.zip
-  - **轻量开发/技能包**（不含 Chrome 与 EXE，含 `SKILL.md`、`skills/`、`source/`、`ZCode-Bridge/`、`Prepare-Chrome.cmd`）：
-    https://github.com/Mikky574/control-forge/releases/download/v1.0.0/CDP-Control-Picker-v1.0.0-lite-kit.zip
-- **本地目录结构**：
-  - `SKILL.md`：本入口文件
-  - `CDP-Control-Picker-v1.0.0.exe`：Windows 桌面采集器主程序（支持多页签并行学习与切回实时状态恢复；若使用轻量包缺失本体，先双击或运行 `Download-Picker-EXE.bat` 自动下载）
-  - `Download-Picker-EXE.bat`：轻量包专用，一键从发布直链自动下载 `CDP-Control-Picker-v1.0.0.exe` 到当前目录
-  - `Download-Chrome.bat`：轻量包专用，一键下载独立 `chrome-win64-158.0.8127.107.zip` 并解压到 `optional-dependencies/chrome-win64/`
-  - `Prepare-Chrome.cmd`：已有 EXE 时也可通过它自动从 Google 官方源下载校验便携版 Chrome for Testing 到 `optional-dependencies/chrome-win64/`
-  - `ZCode-Bridge/`：ZCode 原生桌面扩展插件（首次在 ZCode 按 `Ctrl+K` 执行“重新加载扩展”一次）
-  - `skills/`：全部子技能与原生 CDP 脚本（含 `skills/cdp-light-explore/scripts/observe-action.mjs`）
-  - `source/`：完整项目源码（可直接 `python app.py` 或执行 `python service_library.py publish ...`）
-- **纯源码目录**：上述 `source/` 中的内容位于根目录，`skills/` 同级存在。
+- 含便携 Chromium 的完整 Windows x64 整包：https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-full-windows-x64.zip
+- 不含浏览器的完整 Windows x64 便携包：https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0-windows-x64.zip
+- 独立采集器 EXE：https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0.exe
+
+- `ControlForge-v1.0.0.exe`：Windows 桌面采集器主程序。
+- `Prepare-Chrome.cmd`：缺少浏览器时通过 EXE 从 Google 官方获取 Chrome for Testing。
+- `ZCode-Bridge/`：ZCode 桌面扩展；首次按部署说明重载并完成原生授权。
+- `skills/`：全部子技能与原生 CDP 脚本。
+- `source/`：完整项目源码，可直接执行 `python app.py` 或 `python service_library.py publish ...`。
+- `optional-dependencies/chrome-win64/`：仅浏览器整包提供的便携 Chromium 目录。
+
+纯源码目录中的内容对应 `source/`，`skills/` 同级存在。
 
 ---
 

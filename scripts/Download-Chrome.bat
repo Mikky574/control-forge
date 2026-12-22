@@ -1,11 +1,11 @@
 @echo off
 setlocal
 chcp 65001 >nul
-set "ZIP_NAME=chrome-win64-158.0.8127.107.zip"
-set "ZIP_URL=https://github.com/Mikky574/cdp-control-picker/releases/download/v1.0.0/chrome-win64-158.0.8127.107.zip"
+set "ZIP_NAME=chrome-win64-159.0.8154.112.zip"
+set "ZIP_URL=https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/win64/chrome-win64.zip"
 set "DEST_PARENT=%~dp0optional-dependencies"
 set "DEST_DIR=%DEST_PARENT%\chrome-win64"
-set "TMP_ZIP=%~dp0%ZIP_NAME%.part"
+set "TMP_ZIP=%~dp0%ZIP_NAME%"
 
 if exist "%DEST_DIR%\chrome.exe" (
   echo [OK] Portable Chrome is already ready at: "%DEST_DIR%\chrome.exe"

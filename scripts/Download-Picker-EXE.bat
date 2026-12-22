@@ -1,8 +1,8 @@
 @echo off
 setlocal
 chcp 65001 >nul
-set "EXE_NAME=CDP-Control-Picker-v1.0.0.exe"
-set "EXE_URL=https://github.com/Mikky574/cdp-control-picker/releases/download/v1.0.0/CDP-Control-Picker-v1.0.0.exe"
+set "EXE_NAME=ControlForge-v1.0.0.exe"
+set "EXE_URL=https://github.com/Mikky574/control-forge/releases/download/v1.0.0/ControlForge-v1.0.0.exe"
 set "TARGET=%~dp0%EXE_NAME%"
 
 if exist "%TARGET%" (
@@ -27,6 +27,6 @@ if errorlevel 1 (
 )
 move /y "%TARGET%.part" "%TARGET%" >nul
 echo [OK] Downloaded successfully: "%TARGET%"
-echo You can now double-click %EXE_NAME% to launch CDP Control Picker.
+echo You can now double-click %EXE_NAME% to launch ControlForge.
 pause
 exit /b 0

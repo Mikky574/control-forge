@@ -1,6 +1,6 @@
-CDP 控件采集器 v1.0.0（Windows x64 正式版）
+ControlForge v1.0.0（Windows x64 正式版）
 
-1. 完整解压后打开 Deployment-Guide.html，或直接启动 CDP-Control-Picker-v1.0.0.exe。
+1. 完整解压后打开 Deployment-Guide.html，或直接启动 ControlForge-v1.0.0.exe。
 2. 首次接入 ZCode：设置 → ZCode 桌面与模型 → 安装连接桥 → 在 ZCode 按 Ctrl+K 打开命令中心执行“重新加载扩展”一次 → 回来点“连接并授权”与“刷新模型”→ 保存并完成。
 3. 启动或复用专用 Chrome，刷新并选择目标页签，点「连接并开启采集」后右键标注控件（Alt+滚轮或 Alt+↑/↓ 切换内外层）。
 4. 点「＋」可在页面说明填写业务目标或单列一行「验收范围：定位、动作、接口」。
@@ -8,6 +8,6 @@ CDP 控件采集器 v1.0.0（Windows x64 正式版）
 
 说明：
 - 本目录根目录自带 SKILL.md，可直接交给 AI 读取并路由部署、探索与服务交付。
-- 如使用不含浏览器的轻量包，可双击 Prepare-Chrome.cmd 或按 SKILL.md 中的组件下载链接自动拉取独立 EXE 与 Chrome 包。
+- 含浏览器整包随附 Chromium；不含浏览器的便携包可使用系统 Chrome 或双击 Prepare-Chrome.cmd 准备官方 Chrome for Testing。
 - 个人标注、Chrome 登录资料、凭据、桥 token 与完整会话仅留本地，不进入发布包。
 - BUILD-INFO.json 与 SHA256SUMS.txt 记录全部文件校验值。

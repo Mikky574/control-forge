@@ -182,7 +182,7 @@ def package(version, executable, build_info, output, release_version=None, *, ch
     usage = sources[usage_name]
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    stem = 'CDP-Control-Picker-v' + release_version
+    stem = 'ControlForge-v' + release_version
     target = output / (stem + '.exe')
     if target != executable:
         shutil.copyfile(executable, target)
@@ -202,7 +202,7 @@ def package(version, executable, build_info, output, release_version=None, *, ch
                                        ('docs/deployment.html', 'Deployment-Guide.html')):
         guide = sources.get(source_name)
         if guide:
-            guide = delivery_guide(guide, release_version, local_skills=bool(chromium))
+            guide = delivery_guide(guide, release_version, local_skills=True)
             guides[delivery_name] = guide
             inner[delivery_name] = guide
             (output / delivery_name).write_bytes(guide)
@@ -222,11 +222,13 @@ def package(version, executable, build_info, output, release_version=None, *, ch
         inner['SKILL.md'] = sources['SKILL.md']
     inner.update({name: data for name, data in sources.items() if name.startswith('skills/')})
     inner.update({'source/' + name: data for name, data in sources.items()})
+    inner['Known-Issues.md'] = sources['docs/known-issues.md']
+    inner['Validation.md'] = sources['docs/cdp-picker-validation.md']
     inner['SHA256SUMS.txt'] = ''.join(f'{digest(data)}  {name}\n' for name, data in sorted(inner.items())).encode('utf-8')
-    portable = output / (stem + '.zip')
+    portable = output / (stem + '-windows-x64.zip')
     archive(portable, inner)
     source_zip = output / (stem + '-source.zip')
-    archive(source_zip, {'cdp-control-picker/' + name: data for name, data in sources.items()})
+    archive(source_zip, {'control-forge/' + name: data for name, data in sources.items()})
     skills_zip = output / (stem + '-skills.zip')
     archive(skills_zip, {name.removeprefix('skills/'): data for name, data in sources.items() if name.startswith('skills/')})
     assets = [target, portable, source_zip, skills_zip, output / 'USAGE-zh-CN.txt', output / 'BUILD-INFO.json']
