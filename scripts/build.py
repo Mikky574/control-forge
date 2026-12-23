@@ -13,6 +13,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, default=repository / 'dist')
 parser.add_argument('--workdir', type=Path, default=tool / '_build')
 parser.add_argument('--name', default='ControlForge')
+parser.add_argument('--freecall', action='store_true', help='Build the standalone Freecall folder')
 args = parser.parse_args()
 output = args.output.resolve()
 work = args.workdir.resolve()
@@ -32,6 +33,8 @@ def source_digest(path):
 def source_manifest():
     inputs = list(tool.glob('*.py'))
     inputs.append(Path(__file__).resolve())
+    if args.freecall:
+        inputs.append(tool / "scripts/freecall-icon.ps1")
     inputs.extend(path for directory in ('control_forge', 'assets', 'skills', 'zcode-extension')
                   for path in (tool / directory).rglob('*')
                   if path.is_file() and '__pycache__' not in path.parts and path.suffix not in {'.pyc', '.pyo', '.exe'})
@@ -43,6 +46,45 @@ sys.path.insert(0, str(tool))
 from control_forge.desktop.freecall import compile_observer
 
 work.mkdir(parents=True, exist_ok=True)
+if args.freecall:
+    import os
+    from shutil import copyfile
+    fx = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319"
+    src = tool / "control_forge/freecall"
+    package = output / "Freecall"
+    package.mkdir(parents=True, exist_ok=True)
+    mark = work / "Freecall.ico"
+    subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-File",
+                    str(tool / "scripts/freecall-icon.ps1"), str(mark)], check=True)
+    subprocess.run([
+        str(fx / "csc.exe"), "/nologo", "/codepage:65001", "/target:winexe",
+        "/out:" + str(package / "Freecall.exe"),
+        "/win32icon:" + str(mark),
+        "/r:System.Web.Extensions.dll", "/r:System.Xaml.dll", "/r:System.Drawing.dll",
+        "/r:System.Windows.Forms.dll",
+        *("/r:" + str(fx / "WPF" / (ref + ".dll"))
+          for ref in ("PresentationCore", "PresentationFramework", "WindowsBase")),
+        str(src / "Freecall.cs"),
+    ], check=True)
+    subprocess.run([
+        sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--console",
+        "--name", "FreecallHost", "--distpath", str(work / "host"),
+        "--workpath", str(work / "build"), "--specpath", str(work / "spec"),
+        "--add-data", str(browser_files / "page_picker.js") + ";control_forge/browser",
+        "--add-data", str(src / "consult-host.mjs") + ";control_forge/freecall",
+        str(tool / "freecall.py"),
+    ], check=True)
+    if source_files != source_manifest():
+        raise RuntimeError("Source changed during build")
+    import shutil
+    shutil.copytree(work / "host/FreecallHost", package / "runtime", dirs_exist_ok=True)
+    if (tool / "docs/freecall-desktop.md").exists():
+        copyfile(tool / "docs/freecall-desktop.md", package / "README.md")
+    (work / "freecall-info.json").write_text(json.dumps({"sourceFiles": source_files,
+        "version": "0.4.0", "sha256": source_digest(package / "Freecall.exe")},
+        indent=2), encoding="utf8")
+    print(package)
+    sys.exit(0)
 observer = work / 'Observer.exe'
 compile_observer(observer)
 subprocess.run([

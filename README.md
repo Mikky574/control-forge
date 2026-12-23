@@ -11,7 +11,8 @@
 | `app.py`、`scripts/build.py` | 源码启动和 Windows EXE 构建入口 |
 | `control_forge/` | 应用与共享模块。浏览器、Windows 控件采集、ZCode 接入分别放在 `browser/`、`desktop/`、`zcode/` |
 | `assets/`、`skills/`、`zcode-extension/` | 图标、配套技能和桌面扩展 |
-| [Freecall 微信观察](docs/freecall.md) | 可独立安装的 ZCode 只读插件。源码版悬浮球的 Win 面板也可直接观察微信控件 |
+| [Freecall 独立桌面版](docs/freecall-desktop.md) | 长按选择控件标注、网页录制。通过 MCP 交给指定 Agent，支持独立的 GPT 和 Gemini 咨询适配器 |
+| [微信只读实验](docs/freecall.md) | 原有可选 ZCode 控件诊断插件，和 Freecall 独立桌面版分别安装 |
 | `tests/`、`examples/` | 回归测试和示例 |
 | `scripts/`、`docs/` | 构建辅助脚本和使用文档。[历史发行资料](docs/archive/releases/) |
 | `dist/`、`_build/`、`.local/` | 本机成品、构建缓存和源码运行时资料 |
