@@ -1,0 +1,17 @@
+{
+  "name": "wechat-study-local",
+  "description": "微信文本控件学习",
+  "plugins": [
+    {
+      "name": "wechat-study",
+      "displayName": "Freecall 微信观察",
+      "version": "0.2.1",
+      "description": "微信 UIA 控件、变化统计和流式观察",
+      "category": "productivity",
+      "author": {
+        "name": "Local"
+      },
+      "source": "./wechat-study"
+    }
+  ]
+}

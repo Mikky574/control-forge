@@ -8,6 +8,10 @@
 **/.handoffs/
 **/.capture-kit/
 **/.desktop-bridge/
+**/wechat-session.json*
+**/send_wx_one.json
+**/wxdispatch.py
+zcode-extension/freecall/**/.env*
 **/profile/
 **/profiles/
 **/browser-profile/

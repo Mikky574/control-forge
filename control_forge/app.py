@@ -297,9 +297,18 @@ class PickerApp:
             launch_browser=self._launch_orb_browser, open_settings=self.open_settings,
             edit_annotation=self.edit_selected_record, submit=self._submit_orb_session,
             open_session=self.view_zcode_session, quit_app=self.on_close,
+            open_freecall=self.open_freecall,
         )
         self.status.set('开启后自动记录 Chrome 中的操作。')
         self._sync_capture_orb()
+
+    def open_freecall(self):
+        from control_forge.desktop.freecall_panel import FreecallPanel
+        self._orb.hide_panel()
+        panel = getattr(self, '_freecall', None)
+        if not panel or not panel.window.winfo_exists():
+            panel = self._freecall = FreecallPanel(self.root, self._dip, self._orb, self.zcode_path)
+        panel.show()
 
     def _launch_orb_browser(self):
         self.launch_browser()
@@ -2155,6 +2164,9 @@ class PickerApp:
             self.root.after_idle(lambda:self._select_orb_mode(requested))
 
     def on_close(self):
+        if getattr(self, '_freecall', None) and self._freecall.installing:
+            self.status.set('微信插件正在安装，请稍后再退出。')
+            return
         if self.editor_window:self.status.set('请先保存或取消当前控件修改，再退出。');self.editor_window.lift();return
         if getattr(self,'_bridge_install_active',False):self.status.set('连接桥正在安装，请完成后再退出。');return
         native_detached=self.sending and self._send_state().can_detach_native()
@@ -2162,6 +2174,8 @@ class PickerApp:
         if self.connecting:self.status.set('正在连接，请结束后再关闭浮窗。');return
         if self._pending_save_count():self.status.set('正在保存标注，请完成后再退出。');return
         if self.closed or self.closing:return
+        if getattr(self, '_freecall', None):
+            self._freecall.close()
         self._persist_settings()
         if getattr(self,'_win_picker_window',None):
             self._win_picker_window.close();self._win_picker_window=None

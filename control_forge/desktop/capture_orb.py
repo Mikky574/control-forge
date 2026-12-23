@@ -12,7 +12,8 @@ class CaptureOrb:
     _GREEN = "#183b31"
 
     def __init__(self, root, scale, *, toggle_capture, toggle_highlight, select_mode,
-                 launch_browser, open_settings, edit_annotation, submit, open_session, quit_app):
+                 launch_browser, open_settings, edit_annotation, submit, open_session, quit_app,
+                 open_freecall=None):
         self._size = scale(46)
         self._gap = scale(10)
         self._panel_width = scale(264)
@@ -103,6 +104,9 @@ class CaptureOrb:
         self._details.grid(row=5, column=0, sticky="w", pady=(scale(5), 0))
         self._submit = ttk.Button(body, text="提交 ZCode", command=submit, style="Primary.TButton")
         self._submit.grid(row=5, column=1, sticky="e", pady=(scale(5), 0))
+        self._freecall = ttk.Button(body, text="微信观察", command=open_freecall, style="Primary.TButton")
+        self._freecall.grid(row=5, column=1, sticky="e", pady=(scale(5), 0))
+        self._freecall.grid_remove()
         self._submit_action = submit
         self._open_session = open_session
         self._status = tk.StringVar(master=root, value="Alt＋右键标注")
@@ -199,9 +203,12 @@ class CaptureOrb:
                                command=self._open_session if show_session else self._submit_action,
                                state='normal' if show_session or can_submit and not busy else 'disabled')
         if mode == 'web':
+            self._freecall.grid_remove()
             self._submit.grid()
         else:
             self._submit.grid_remove()
+            self._freecall.grid()
+            self._freecall.state(['disabled' if busy else '!disabled'])
         self._status.set(status or 'Alt＋右键标注')
         self._receipt.set(receipt)
         if receipt and mode == 'web':

@@ -34,16 +34,23 @@ def source_manifest():
     inputs.append(Path(__file__).resolve())
     inputs.extend(path for directory in ('control_forge', 'assets', 'skills', 'zcode-extension')
                   for path in (tool / directory).rglob('*')
-                  if path.is_file() and '__pycache__' not in path.parts and path.suffix not in {'.pyc', '.pyo'})
+                  if path.is_file() and '__pycache__' not in path.parts and path.suffix not in {'.pyc', '.pyo', '.exe'})
     return {path.relative_to(tool).as_posix(): source_digest(path) for path in sorted(inputs)}
 
 
 source_files = source_manifest()
+sys.path.insert(0, str(tool))
+from control_forge.desktop.freecall import compile_observer
+
+work.mkdir(parents=True, exist_ok=True)
+observer = work / 'Observer.exe'
+compile_observer(observer)
 subprocess.run([
     sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onefile', '--windowed',
     '--name', args.name, '--distpath', str(output),
     '--workpath', str(work / 'build'), '--specpath', str(work / 'spec'),
     '--icon', str(icon),
+    '--add-binary', str(observer) + ';freecall-bin',
     '--add-data', str(tool / 'assets') + ';assets',
     '--add-data', str(browser_files / 'page_picker.js') + ';control_forge/browser',
     '--add-data', str(browser_files / 'cdp_task.js') + ';control_forge/browser',

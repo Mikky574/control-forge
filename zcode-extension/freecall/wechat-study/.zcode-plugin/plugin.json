@@ -1,0 +1,77 @@
+{
+  "name": "wechat-study",
+  "version": "0.2.1",
+  "description": "以 UIA 事件和文本模型观察微信控件，只返回统计，无微信输入或发送能力。",
+  "skills": "skills",
+  "mcpServers": {
+    "wechat-study": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "${ZCODE_PLUGIN_ROOT}/mcp.mjs"
+      ],
+      "env": {
+        "WX_STUDY_DATA": "${ZCODE_PLUGIN_DATA}"
+      },
+      "cwd": "${ZCODE_PROJECT_DIR}",
+      "isolation": "workspace"
+    }
+  },
+  "extension": {
+    "engines": {
+      "zcode": "^1.4.0"
+    },
+    "main": "./extension.js",
+    "activationEvents": [
+      "onAvailable"
+    ],
+    "grants": [
+      "sessions.read"
+    ],
+    "protocols": {
+      "sessions": 1,
+      "rows": 4
+    },
+    "contributes": {
+      "commands": [
+        {
+          "id": "arm",
+          "title": {
+            "zh-CN": "微信只读观察或停止",
+            "en-US": "Toggle WeChat inspection"
+          }
+        },
+        {
+          "id": "open",
+          "title": {
+            "zh-CN": "Freecall 微信观察",
+            "en-US": "Freecall WeChat inspector"
+          }
+        }
+      ],
+      "views": [
+        {
+          "id": "freecall",
+          "title": "Freecall 微信观察",
+          "scope": "app",
+          "icon": "message-circle"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "composer.status": [
+      {
+        "id": "listen",
+        "icon": "plug",
+        "title": {
+          "zh-CN": "Freecall",
+          "en-US": "Freecall"
+        },
+        "target": {
+          "command": "open"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freecall 微信观察</title>
+<style>
+:root{color-scheme:light dark;--ink:light-dark(#182923,#e9f0ed);--muted:light-dark(#586b64,#abbeb6);--bg:light-dark(#f7f9f8,#171b1a);--panel:light-dark(white,#202724);--line:light-dark(#dce4df,#34423b);--accent:light-dark(#08614b,#80dfbe)}
+*{box-sizing:border-box}
+body{margin:0;padding:18px;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{margin:auto;max-width:600px}
+header,section div,li,nav{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{color:var(--accent);font-weight:650}
+small,p,time{font-size:12px;color:var(--muted);font-weight:400}
+h1{font-size:21px;line-height:1.3;margin:14px 0 4px}
+h2{margin:20px 0 6px;font-size:14px}
+p{margin:4px 0 12px}section{background:var(--panel);border-radius:12px;border:1px solid var(--line);padding:0 14px}
+section div,li{border-bottom:1px solid var(--line);padding:10px 0}
+div:last-child,li:last-child{border:0}
+b{color:var(--accent);font-variant-numeric:tabular-nums}
+button{font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:inherit;padding:8px 5px;cursor:pointer;flex:1}
+button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}
+nav{margin:12px 0 8px}#observe{background:#09644d;color:white;border-color:transparent}#observe.on{background:#954125}
+ul{list-style:none;padding:0;margin:0;max-height:240px;overflow:auto}li{justify-content:flex-start;font-size:13px;align-items:baseline}time{font-variant-numeric:tabular-nums}
+details{margin-top:16px;color:var(--muted);font-size:13px}summary{cursor:pointer}#status{min-height:1.6em}
+</style></head>
+<body><main>
+<header>Freecall <small>Windows · 本机只读</small></header>
+<h1>微信观察</h1>
+<p>仅统计当前窗口可读的控件，不显示聊天正文。</p>
+<section>
+<div>可见会话<b id="sessions">—</b></div>
+<div>可读消息气泡<b id="messages">—</b></div>
+<div>聊天输入框<b id="input">—</b></div>
+<div>发送按钮<b id="send">—</b></div>
+</section>
+<nav><button id="refresh">读取一次</button><button id="observe">观察 90 秒</button></nav>
+<p id="status" role="status">准备连接插件</p>
+<h2>最近变化</h2>
+<ul id="events"></ul>
+<details open><summary>在 ZCode 对话里使用</summary>
+<p>输入「检查微信会话、输入框和发送按钮，告诉我有哪些可读控件」。</p>
+<p>在已有对话中开启流式读取后，90 秒内可边生成边读控件。需要读取当前 ZCode 会话。列表滚动也可能产生新增候选。</p>
+<button id="stream">开启流式读取</button></details>
+</main><script>
+const el=id=>document.getElementById(id);
+let running=false,busy=false,previous='';
+function render(s){
+  const x=s.snapshot;
+  el('sessions').textContent=x?.sessions.rows??'—';
+  el('messages').textContent=x?.messages.readable??'—';
+  el('input').textContent=!x?'—':x.input.role==='Edit'?'已找到':'未找到';
+  el('send').textContent=!x?'—':['未找到','唯一匹配'][x.send_button.matches]??'多个匹配';
+  running=s.status==='watching';
+  el('refresh').disabled=running||s.status==='reading'||s.streaming;
+  el('observe').disabled=s.status==='reading'||s.streaming;
+  el('stream').disabled=running||s.status==='reading';
+  el('stream').textContent=s.streaming?'停止流式读取':'开启流式读取';
+  el('observe').classList.toggle('on',running);
+  el('observe').textContent=running?'停止观察':'观察 90 秒';
+  const labels={idle:'打开一个微信对话后，点击读取一次。',reading:'正在读取…',ready:'已完成，显示最后一次读取结果。',stopped:'本地观察已停止。',unavailable:'未能读取，请检查微信主窗口和读取器。'};
+  el('status').textContent=s.streaming?'正在跟随 ZCode 对话':running?'正在观察 · 剩余 '+s.remaining+' 秒':labels[s.status];
+  const key=JSON.stringify(s.events);
+  if(previous===key)return;
+  previous=key;
+  el('events').replaceChildren();
+  if(!s.events.length)el('events').textContent='暂无记录';
+  for(const ev of s.events){
+    const li=document.createElement('li'),t=document.createElement('time');
+    t.textContent=new Date(ev.at).toLocaleTimeString('zh-CN',{hour12:false});
+    li.append(t,document.createTextNode(ev.text));el('events').append(li);
+  }
+}
+async function call(name){
+  if(busy&&name==='state')return;
+  const id=++call.seq;busy=true;
+  try{
+    const r=await window.zcode.callTool(name,{});
+    if(id!==call.seq)return;
+    if(r.isError)throw Error();
+    render(r.structuredContent??JSON.parse(r.content[0].text));
+  }catch{if(id===call.seq)el('status').textContent='插件未连接，请在 ZCode 重新加载扩展。'}
+  finally{if(id===call.seq)busy=false}
+}
+call.seq=0;
+el('refresh').onclick=()=>call('refresh');
+el('stream').onclick=()=>call('stream');
+el('observe').onclick=()=>call(running?'stop':'observe');
+call('state');setInterval(()=>{if(!document.hidden)call('state')},800);
+</script></body></html>
